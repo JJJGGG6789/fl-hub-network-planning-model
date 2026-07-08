@@ -665,8 +665,8 @@ RENDERERS.map = async function () {
 
   function renderPointBoxes() {
     document.getElementById("custom-origin-box").innerHTML = customOrigin
-      ? `<div class="map-stat"><span>出发点</span><b>${customOrigin.city}</b></div><div class="map-stat"><span>经纬度</span><b>${customOrigin.lat.toFixed(4)}, ${customOrigin.lng.toFixed(4)}</b></div>`
-      : `<p class="muted">出发点：当前候选Hub</p>`;
+      ? `<div class="map-stat"><span>出发点</span><b>${customOrigin.city}</b></div><div class="map-stat"><span>经纬度</span><b>${customOrigin.lat.toFixed(4)}, ${customOrigin.lng.toFixed(4)}</b></div><p class="muted">已启用自选出发点；点击"清空自选点"可恢复候选Hub。</p>`
+      : `<p class="muted">出发点：当前候选Hub。切换为"设置出发点"后点击地图即可替换。</p>`;
     document.getElementById("waypoint-box").innerHTML = waypoints.length
       ? waypoints.map((p, i) => `<div class="map-stat"><span>途径点 ${i+1}</span><b>${p.city}<br>${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}</b></div>`).join("")
       : `<p class="muted">途径点：暂无</p>`;
@@ -694,8 +694,11 @@ RENDERERS.map = async function () {
         const mode = document.getElementById("map-click-mode").value;
         if (mode === "origin") {
           customOrigin = { city: "自选出发点", lat: e.latlng.lat, lng: e.latlng.lng };
+          toast(`已设置出发点：${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)}`);
         } else {
-          waypoints.push({ key: "wp" + Date.now(), city: "途径点" + (waypoints.length + 1), lat: e.latlng.lat, lng: e.latlng.lng, type: "waypoint" });
+          const wp = { key: "wp" + Date.now(), city: "途径点" + (waypoints.length + 1), lat: e.latlng.lat, lng: e.latlng.lng, type: "waypoint" };
+          waypoints.push(wp);
+          toast(`已添加${wp.city}`);
         }
         renderPointBoxes();
         renderMap();
