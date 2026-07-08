@@ -213,7 +213,7 @@ def cost_summary(conn, period, idx):
     return results
 
 
-def ranking(conn, period="monthly", idx=1):
+def ranking(conn, period="monthly", idx=1, scenario="mid", mode="score"):
     """三维评估：
     - 价格：总成本（中价场景），越低越优
     - 里程：平均支线里程（该Hub到24个目的地的未加权平均距离，反映地理居中程度），越低越优
@@ -225,7 +225,12 @@ def ranking(conn, period="monthly", idx=1):
     w_price = params["weight_price"]; w_mile = params["weight_mileage"]; w_route = params["weight_route"]
     rows = cost_summary(conn, period, idx)
 
-    costs = [r["total_cost"]["mid"] for r in rows]
+    if scenario not in ("low", "mid", "high"):
+        scenario = "mid"
+    if mode not in ("score", "cost", "mileage", "route"):
+        mode = "score"
+
+    costs = [r["total_cost"][scenario] for r in rows]
     miles = [r["avg_mileage"] for r in rows]
     route_miles = [r["total_miles_driven"] for r in rows]
 
@@ -238,12 +243,19 @@ def ranking(conn, period="monthly", idx=1):
     out = []
     for r in rows:
         score = (
-            w_price * norm_score(r["total_cost"]["mid"], costs)
+            w_price * norm_score(r["total_cost"][scenario], costs)
             + w_mile * norm_score(r["avg_mileage"], miles)
             + w_route * norm_score(r["total_miles_driven"], route_miles)
         )
-        out.append({**r, "score": score})
-    out.sort(key=lambda x: -x["score"])
+        out.append({**r, "score": score, "ranking_scenario": scenario, "ranking_mode": mode})
+    if mode == "cost":
+        out.sort(key=lambda x: x["total_cost"][scenario])
+    elif mode == "mileage":
+        out.sort(key=lambda x: x["avg_mileage"])
+    elif mode == "route":
+        out.sort(key=lambda x: x["total_miles_driven"])
+    else:
+        out.sort(key=lambda x: -x["score"])
     for i, r in enumerate(out):
         r["rank"] = i + 1
     return out

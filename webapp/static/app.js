@@ -167,6 +167,7 @@ RENDERERS.volume = async function () {
       <select id="vol-period"><option value="weekly">周 W1-W12（可编辑）</option><option value="monthly">月 M1-M3（自动汇总，只读）</option></select>
       <label>目的地趋势图：</label>
       <select id="vol-dest"></select>
+      <button class="btn" id="vol-add-dest">+ 新增目的地</button>
     </div>
     <div class="panel"><h2 id="vol-chart-title">目的地趋势</h2><canvas id="chart-vol" height="80"></canvas></div>
     <div class="panel" id="vol-panel"><h2 id="vol-table-title">明细表</h2><div id="vol-table"></div></div>`;
@@ -182,13 +183,14 @@ RENDERERS.volume = async function () {
   function renderWeekly() {
     document.getElementById("vol-table-title").textContent = "周度明细（黄底=手动实际值，覆盖预测；留空则自动按基准值×(1+增长率)预测）";
     const rows = full.weekly.rows;
-    const head = `<tr><th class="left">目的地</th><th>基准周票数</th><th>增长率</th>${rows[0].series.map((_, i) => `<th>W${i+1}</th>`).join("")}<th></th></tr>`;
+    const weekHeaders = rows[0] ? rows[0].series.map((_, i) => `<th>W${i+1}</th>`).join("") : "";
+    const head = `<tr><th class="left">目的地</th><th>基准周票数</th><th>增长率</th>${weekHeaders}<th>操作</th></tr>`;
     const body = rows.map(r => `<tr data-dest="${r.dest_id}">
       <td class="left">${r.city}</td>
       <td><input class="v-base" type="number" value="${r.base_ticket}"></td>
       <td><input class="v-growth" type="number" step="0.001" value="${r.growth_rate}"></td>
       ${r.series.map((v, i) => `<td><input class="v-week ${r.manual[i] !== null ? 'is-manual' : ''}" data-week="${i+1}" type="number" value="${fmtNum(v)}"></td>`).join("")}
-      <td><button class="btn secondary v-save">保存基准</button> <button class="btn secondary v-clear">清除手动值</button></td>
+      <td><button class="btn secondary v-save">保存基准</button> <button class="btn secondary v-clear">清除手动值</button> <button class="btn danger v-delete">删除</button></td>
     </tr>`).join("");
     document.getElementById("vol-table").innerHTML = `<table><thead>${head}</thead><tbody>${body}</tbody></table>`;
 
@@ -210,12 +212,20 @@ RENDERERS.volume = async function () {
       for (let w = 1; w <= 12; w++) await put(`/api/volume/manual/${tr.dataset.dest}/${w}`, { ticket: null });
       toast("已清除手动值，恢复预测"); await reload(); renderWeekly(); drawChart();
     }));
+    document.querySelectorAll(".v-delete").forEach(btn => btn.addEventListener("click", async (e) => {
+      const tr = e.target.closest("tr");
+      const city = tr.querySelector("td.left").textContent.trim();
+      if (!confirm(`确认删除 ${city}？该地址的货量和里程也会同步删除。`)) return;
+      await del(`/api/destinations/${tr.dataset.dest}`);
+      toast("目的地已删除"); await reload(); render();
+    }));
   }
 
   function renderMonthly() {
     document.getElementById("vol-table-title").textContent = "月度明细（只读，= 对应4周周度数据之和：M1=W1-W4，M2=W5-W8，M3=W9-W12）";
     const rows = full.monthly.rows;
-    const head = `<tr><th class="left">目的地</th>${rows[0].series.map((_, i) => `<th>M${i+1}</th>`).join("")}</tr>`;
+    const monthHeaders = rows[0] ? rows[0].series.map((_, i) => `<th>M${i+1}</th>`).join("") : "";
+    const head = `<tr><th class="left">目的地</th>${monthHeaders}</tr>`;
     const body = rows.map(r => `<tr><td class="left">${r.city}</td>${r.series.map(v => `<td>${fmtNum(v)}</td>`).join("")}</tr>`).join("");
     document.getElementById("vol-table").innerHTML = `<table><thead>${head}</thead><tbody>${body}</tbody></table>`;
   }
@@ -223,6 +233,7 @@ RENDERERS.volume = async function () {
   function drawChart() {
     const period = periodSel.value;
     const rows = seriesFor(period);
+    if (!rows.length) return;
     const destId = parseInt(destSel.value) || rows[0].dest_id;
     const row = rows.find(r => r.dest_id === destId) || rows[0];
     document.getElementById("vol-chart-title").textContent = `${row.city} — ${period === 'weekly' ? '周' : '月'}度趋势`;
@@ -237,13 +248,23 @@ RENDERERS.volume = async function () {
   }
 
   function render() {
+    const currentDest = destSel.value;
     destSel.innerHTML = full.weekly.rows.map(r => `<option value="${r.dest_id}">${r.city}</option>`).join("");
+    if (currentDest && [...destSel.options].some(o => o.value === currentDest)) destSel.value = currentDest;
     if (periodSel.value === "weekly") renderWeekly(); else renderMonthly();
     drawChart();
   }
 
   periodSel.addEventListener("change", render);
   destSel.addEventListener("change", drawChart);
+  document.getElementById("vol-add-dest").addEventListener("click", async () => {
+    const city = prompt("请输入新增目的地城市名称：");
+    if (!city) return;
+    const county = prompt("请输入County（可留空）：") || "";
+    await post("/api/destinations", { city, county, miles: 100, base_ticket: 100, growth_rate: 0.01 });
+    toast("目的地已新增，可继续填写货量与里程");
+    await reload(); render();
+  });
   await reload();
   render();
 };
@@ -304,6 +325,10 @@ RENDERERS.ranking = async function () {
       <label>时间维度：</label>
       <select id="rk-period"><option value="monthly" selected>月</option><option value="weekly">周</option></select>
       <label>期数：</label><input type="number" id="rk-idx" value="1" min="1" style="width:70px;">
+      <label>价格场景：</label>
+      <select id="rk-scenario"><option value="mid" selected>中价 $3.5/mile</option><option value="low">低价 $2.5/mile</option><option value="high">高价 $4.0/mile</option></select>
+      <label>排序方式：</label>
+      <select id="rk-mode"><option value="score" selected>综合评分</option><option value="cost">最低价格</option><option value="mileage">最短平均里程</option><option value="route">最短发车路线</option></select>
       <button class="btn" id="rk-refresh">刷新</button>
     </div>
     <div class="panel"><h2>三场景总成本对比</h2><canvas id="chart-rk" height="80"></canvas></div>
@@ -313,7 +338,11 @@ RENDERERS.ranking = async function () {
   async function load() {
     const period = document.getElementById("rk-period").value;
     const idx = document.getElementById("rk-idx").value || 1;
-    const rk = await get(`/api/ranking?period=${period}&idx=${idx}`);
+    const scenario = document.getElementById("rk-scenario").value;
+    const mode = document.getElementById("rk-mode").value;
+    const scenarioLabel = {low: "低价$2.5", mid: "中价$3.5", high: "高价$4.0"}[scenario];
+    const modeLabel = {score: "综合评分", cost: "最低价格", mileage: "最短平均里程", route: "最短发车路线"}[mode];
+    const rk = await get(`/api/ranking?period=${period}&idx=${idx}&scenario=${scenario}&mode=${mode}`);
 
     destroyChart("rk");
     const ctx = document.getElementById("chart-rk");
@@ -344,10 +373,18 @@ RENDERERS.ranking = async function () {
     document.getElementById("rk-table").innerHTML = `<table><thead>${head}</thead><tbody>${rows}</tbody></table>`;
 
     const top = rk[0];
+    const reason = mode === "score"
+      ? `综合得分最高（${top.score.toFixed(3)}）`
+      : mode === "cost"
+        ? `${scenarioLabel}场景下总成本最低（${fmtCur(top.total_cost[scenario])}）`
+        : mode === "mileage"
+          ? `平均支线里程最短（${fmtNum(top.avg_mileage,1)} mi）`
+          : `全网发车路线行驶总里程最短（${fmtNum(top.total_miles_driven)} mi）`;
     document.getElementById("rk-conclusion").innerHTML =
-      `<p><b>${top.city}</b> 综合得分最高（${top.score.toFixed(3)}），建议作为首选Hub城市——评分按价格/里程/发车路线三项加权（默认各约1/3，可在"成本参数设置"调整），默认中价场景，请结合三场景敏感性与实际数据复核。</p>`;
+      `<p><b>${top.city}</b> 当前排序方式为 <b>${modeLabel}</b>，${reason}，建议作为当前筛选条件下的首选Hub。价格场景：${scenarioLabel}；请结合实际里程、货量和合同报价复核。</p>`;
   }
   document.getElementById("rk-refresh").addEventListener("click", load);
+  ["rk-period", "rk-scenario", "rk-mode"].forEach(id => document.getElementById(id).addEventListener("change", load));
   await load();
 };
 

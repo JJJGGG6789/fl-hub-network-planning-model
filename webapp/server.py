@@ -151,7 +151,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ranking":
                 period = qs.get("period", "monthly")
                 idx = int(qs.get("idx", 1))
-                return self._send_json(calc.ranking(conn, period, idx))
+                scenario = qs.get("scenario", "mid")
+                mode = qs.get("mode", "score")
+                return self._send_json(calc.ranking(conn, period, idx, scenario, mode))
             return self._send_json({"error": "unknown endpoint", "path": path}, 404)
         finally:
             conn.close()
