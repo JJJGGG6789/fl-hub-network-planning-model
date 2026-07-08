@@ -252,6 +252,37 @@ class Handler(BaseHTTPRequestHandler):
     def _route_post(self, path, body):
         conn = get_conn()
         try:
+            if path == "/api/hubs":
+                city = (body.get("city") or "").strip()
+                if not city:
+                    return self._send_json({"error": "city is required"}, 400)
+                cur = conn.execute(
+                    "INSERT INTO hubs(city,county,warehouse_sqft,rent_per_sqft,headcount,hourly_wage,weekly_hours) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (
+                        city,
+                        body.get("county", ""),
+                        body.get("warehouse_sqft", 50000),
+                        body.get("rent_per_sqft", 0.75),
+                        body.get("headcount", 20),
+                        body.get("hourly_wage", 18.0),
+                        body.get("weekly_hours", 40),
+                    ),
+                )
+                hid = cur.lastrowid
+                default_miles = body.get("miles", 100)
+                for dest in calc._destinations(conn):
+                    conn.execute(
+                        "INSERT INTO mileage(hub_id,dest_id,miles) VALUES (?,?,?)",
+                        (hid, dest["id"], default_miles),
+                    )
+                conn.execute(
+                    "INSERT INTO linehaul(hub_id,terminus,miles) VALUES (?,?,?)",
+                    (hid, body.get("terminus", "Atlanta, GA (代表跨州转运中心)"), body.get("linehaul_miles", 400)),
+                )
+                conn.commit()
+                return self._send_json({"ok": True, "id": hid})
+
             if path == "/api/destinations":
                 cur = conn.execute("INSERT INTO destinations(city,county) VALUES (?,?)",
                                     (body.get("city", ""), body.get("county", "")))
@@ -277,6 +308,18 @@ class Handler(BaseHTTPRequestHandler):
     def _route_delete(self, path):
         conn = get_conn()
         try:
+            m = re.match(r"^/api/hubs/(\d+)$", path)
+            if m:
+                hid = int(m.group(1))
+                hub_count = conn.execute("SELECT COUNT(*) AS c FROM hubs").fetchone()["c"]
+                if hub_count <= 1:
+                    return self._send_json({"error": "至少保留一个候选Hub"}, 400)
+                conn.execute("DELETE FROM mileage WHERE hub_id=?", (hid,))
+                conn.execute("DELETE FROM linehaul WHERE hub_id=?", (hid,))
+                conn.execute("DELETE FROM hubs WHERE id=?", (hid,))
+                conn.commit()
+                return self._send_json({"ok": True})
+
             m = re.match(r"^/api/destinations/(\d+)$", path)
             if m:
                 did = int(m.group(1))

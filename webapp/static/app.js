@@ -1,5 +1,7 @@
 // Florida Hub Network Planning System - frontend (vanilla JS, no build step)
 const HUB_COLORS = { "Miami": "#1F4E78", "Orlando": "#4C8DC0", "Tampa": "#7FB2D9", "Jacksonville": "#B7D3E8" };
+const FALLBACK_COLORS = ["#5B8DEF", "#2E7D32", "#C77800", "#7E57C2", "#00897B", "#AD1457", "#6D4C41"];
+function hubColor(city, idx = 0) { return HUB_COLORS[city] || FALLBACK_COLORS[idx % FALLBACK_COLORS.length]; }
 
 function fmtCur(v) { return "$" + Math.round(v).toLocaleString("en-US"); }
 function fmtNum(v, d = 0) { return Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }); }
@@ -64,7 +66,7 @@ RENDERERS.dashboard = async function () {
     type: "bar",
     data: {
       labels: ranking.map(r => r.city),
-      datasets: [{ label: "月总成本 ($)", data: ranking.map(r => r.total_cost.mid), backgroundColor: ranking.map(r => HUB_COLORS[r.city]) }]
+      datasets: [{ label: "月总成本 ($)", data: ranking.map(r => r.total_cost.mid), backgroundColor: ranking.map((r, i) => hubColor(r.city, i)) }]
     },
     options: { plugins: { legend: { display: false } }, scales: { y: { ticks: { callback: v => "$" + (v/1000) + "k" } } } }
   });
@@ -81,7 +83,16 @@ RENDERERS.dashboard = async function () {
 RENDERERS.data = async function () {
   const root = document.getElementById("page-data");
   root.innerHTML = `<h1 class="page-title">数据管理</h1><p class="page-sub">候选Hub参数 · 目的地网点 · 支线里程矩阵</p>
-    <div class="panel"><h2>候选Hub城市参数</h2><div id="hubs-table"></div></div>
+    <div class="panel"><h2>候选Hub城市参数</h2>
+      <div class="toolbar">
+        <input type="text" id="new-hub-city" placeholder="Hub城市名称">
+        <input type="text" id="new-hub-county" placeholder="County">
+        <input type="number" id="new-hub-linehaul" placeholder="干线里程" value="400" style="width:95px;">
+        <input type="number" id="new-hub-mileage" placeholder="默认支线里程" value="100" style="width:115px;">
+        <button class="btn" id="add-hub-btn">+ 新增候选Hub</button>
+      </div>
+      <div id="hubs-table"></div>
+    </div>
     <div class="panel"><h2>目的地网点清单</h2>
       <div class="toolbar">
         <input type="text" id="new-dest-city" placeholder="城市名称">
@@ -95,7 +106,7 @@ RENDERERS.data = async function () {
   const [hubs, dests, mileage] = await Promise.all([get("/api/hubs"), get("/api/destinations"), get("/api/mileage")]);
 
   // Hub table
-  const hubHead = `<tr><th class="left">城市</th><th>County</th><th>仓库面积(sqft)</th><th>仓租($/sqft/月)</th><th>员工人数</th><th>时薪($)</th><th>周工时</th><th></th></tr>`;
+  const hubHead = `<tr><th class="left">城市</th><th>County</th><th>仓库面积(sqft)</th><th>仓租($/sqft/月)</th><th>员工人数</th><th>时薪($)</th><th>周工时</th><th>操作</th></tr>`;
   const hubRows = hubs.map(h => `<tr data-id="${h.id}">
     <td class="left">${h.city}</td>
     <td><input class="f-county" value="${h.county||''}"></td>
@@ -104,9 +115,29 @@ RENDERERS.data = async function () {
     <td><input class="f-hc" type="number" value="${h.headcount}"></td>
     <td><input class="f-wage" type="number" step="0.5" value="${h.hourly_wage}"></td>
     <td><input class="f-hrs" type="number" value="${h.weekly_hours}"></td>
-    <td><button class="btn secondary save-hub">保存</button></td>
+    <td><button class="btn secondary save-hub">保存</button> <button class="btn danger del-hub">删除</button></td>
   </tr>`).join("");
   document.getElementById("hubs-table").innerHTML = `<table><thead>${hubHead}</thead><tbody>${hubRows}</tbody></table>`;
+  document.getElementById("add-hub-btn").addEventListener("click", async () => {
+    const city = document.getElementById("new-hub-city").value.trim();
+    const county = document.getElementById("new-hub-county").value.trim();
+    const linehaulMiles = parseFloat(document.getElementById("new-hub-linehaul").value) || 400;
+    const defaultMileage = parseFloat(document.getElementById("new-hub-mileage").value) || 100;
+    if (!city) return toast("请输入Hub城市名称");
+    await post("/api/hubs", {
+      city,
+      county,
+      linehaul_miles: linehaulMiles,
+      miles: defaultMileage,
+      warehouse_sqft: 50000,
+      rent_per_sqft: 0.75,
+      headcount: 20,
+      hourly_wage: 18,
+      weekly_hours: 40,
+    });
+    toast("已新增候选Hub：" + city);
+    RENDERERS.data();
+  });
   document.querySelectorAll(".save-hub").forEach(btn => btn.addEventListener("click", async (e) => {
     const tr = e.target.closest("tr"); const id = tr.dataset.id;
     await put(`/api/hubs/${id}`, {
@@ -118,6 +149,14 @@ RENDERERS.data = async function () {
       weekly_hours: parseFloat(tr.querySelector(".f-hrs").value),
     });
     toast("已保存 " + tr.querySelector("td").textContent);
+  }));
+  document.querySelectorAll(".del-hub").forEach(btn => btn.addEventListener("click", async (e) => {
+    const tr = e.target.closest("tr");
+    const city = tr.querySelector("td").textContent.trim();
+    if (!confirm(`确认删除候选Hub ${city}？将同时删除该Hub的里程矩阵和干线数据。`)) return;
+    await del(`/api/hubs/${tr.dataset.id}`);
+    toast("已删除候选Hub：" + city);
+    RENDERERS.data();
   }));
 
   // Destinations table
