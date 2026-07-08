@@ -7,11 +7,17 @@ import os
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hub_model.db")
 
+# rent_per_sqft ($/sqft/月) 和 hourly_wage ($/hr) 已替换为市场调研估算值（2025-2026年数据，非合同报价）：
+#   Miami:  仓租年化约$14.5-17.3/sqft NNN（Doral/Airport West等主流物流区间）-> 月$1.20；人工 Indeed地区均值 ~$18.6/hr
+#   Orlando: 仓租年化约$9.25/sqft NNN -> 月$0.75；人工 ~$18.9/hr
+#   Tampa:  仓租Class B/一般水平约$7-9/sqft NNN（Class A可达$11-13）-> 月$0.75；人工 ~$18.5/hr
+#   Jacksonville: 仓租约$4.5-8.5/sqft基础+$1.5-3 NNN，中位约$0.65/sqft/月；人工缺乏城市级样本，按全州及周边城市推算 ~$17.5/hr
+# 员工人数、仓库面积仍为运营假设占位值，需业务方结合实际编制确定；仓租/人工来源见 00_说明ReadMe / 系统设置页。
 HUBS = [
-    ("Miami", "Miami-Dade", 60000, 0.85, 25, 18.0, 40),
-    ("Orlando", "Orange", 55000, 0.65, 22, 17.0, 40),
-    ("Tampa", "Hillsborough", 55000, 0.60, 22, 17.0, 40),
-    ("Jacksonville", "Duval", 50000, 0.55, 20, 16.5, 40),
+    ("Miami", "Miami-Dade", 60000, 1.20, 25, 18.50, 40),
+    ("Orlando", "Orange", 55000, 0.75, 22, 19.00, 40),
+    ("Tampa", "Hillsborough", 55000, 0.75, 22, 18.50, 40),
+    ("Jacksonville", "Duval", 50000, 0.65, 20, 17.50, 40),
 ]
 
 DESTS = [
@@ -34,7 +40,10 @@ MILES = {
 
 LINEHAUL_MILES = {"Miami": 660, "Orlando": 440, "Tampa": 465, "Jacksonville": 345}
 
-BASE_WEEKLY = [900,650,500,350,250,400,300,850,500,350,300,800,350,300,300,250,250,750,300,250,200,300,100,120]
+BASE_WEEKLY = [900, 650, 500, 350, 250, 400, 300, 850, 500, 350, 300, 800, 350, 300, 300, 250, 250, 750, 300, 250, 200, 300, 100, 120]
+
+WEEKS_PER_HORIZON = 12  # W1-W12
+WEEKS_PER_SETTLEMENT_MONTH = 4  # "月" = 4周（结算月，非日历月），月度数据始终由周度数据加总得出，不再单独预测
 
 PARAMS = [
     ("capacity", 700, "53尺挂车容量(票/车)"),
@@ -42,12 +51,11 @@ PARAMS = [
     ("scenario_low", 2.5, "干线场景1-低价($/mile)"),
     ("scenario_mid", 3.5, "干线场景2-中价($/mile)"),
     ("scenario_high", 4.0, "干线场景3-高价($/mile)"),
-    ("weight_cost", 0.6, "综合得分权重-总成本"),
-    ("weight_perticket", 0.2, "综合得分权重-单票成本"),
-    ("weight_mileage", 0.1, "综合得分权重-平均支线里程"),
-    ("weight_feasibility", 0.1, "综合得分权重-班次可行性"),
+    ("weight_price", 0.34, "综合得分权重-价格(总成本)"),
+    ("weight_mileage", 0.33, "综合得分权重-里程"),
+    ("weight_route", 0.33, "综合得分权重-发车路线(线路效率)"),
     ("max_trips_per_week", 7, "每条线路每周最多班次"),
-    ("weeks_per_month", 4.33, "月度换算周数"),
+    ("weeks_per_month", 4.33, "仓租/人工月↔周换算周数（与货量周期无关）"),
 ]
 
 
@@ -104,10 +112,11 @@ def init_db(reset=False):
             growth_rate REAL,
             FOREIGN KEY (dest_id) REFERENCES destinations(id)
         );
-        CREATE TABLE IF NOT EXISTS volume_monthly (
-            dest_id INTEGER PRIMARY KEY,
-            base_ticket REAL,
-            growth_rate REAL,
+        CREATE TABLE IF NOT EXISTS volume_manual (
+            dest_id INTEGER NOT NULL,
+            week_idx INTEGER NOT NULL,
+            ticket REAL,
+            PRIMARY KEY (dest_id, week_idx),
             FOREIGN KEY (dest_id) REFERENCES destinations(id)
         );
         """
@@ -117,7 +126,7 @@ def init_db(reset=False):
     if fresh:
         # delete children before parents to satisfy FK constraints
         cur.execute("DELETE FROM mileage"); cur.execute("DELETE FROM linehaul")
-        cur.execute("DELETE FROM volume_weekly"); cur.execute("DELETE FROM volume_monthly")
+        cur.execute("DELETE FROM volume_weekly"); cur.execute("DELETE FROM volume_manual")
         cur.execute("DELETE FROM hubs"); cur.execute("DELETE FROM destinations")
         cur.execute("DELETE FROM params")
 
@@ -156,10 +165,6 @@ def init_db(reset=False):
             cur.execute(
                 "INSERT INTO volume_weekly(dest_id,base_ticket,growth_rate) VALUES (?,?,?)",
                 (dest_ids[city], base, 0.01),
-            )
-            cur.execute(
-                "INSERT INTO volume_monthly(dest_id,base_ticket,growth_rate) VALUES (?,?,?)",
-                (dest_ids[city], round(base * 4.33), 0.04),
             )
         conn.commit()
     conn.close()

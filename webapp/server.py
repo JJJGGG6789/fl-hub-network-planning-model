@@ -131,18 +131,15 @@ class Handler(BaseHTTPRequestHandler):
                 rows = conn.execute("SELECT key, value, label FROM params ORDER BY rowid").fetchall()
                 return self._send_json([dict(r) for r in rows])
             if path == "/api/volume":
-                period = qs.get("period", "weekly")
-                n = 12 if period == "weekly" else 3
-                dests = calc._destinations(conn)
-                table_name = "volume_weekly" if period == "weekly" else "volume_monthly"
-                base_rows = {r["dest_id"]: dict(r) for r in conn.execute(f"SELECT * FROM {table_name}").fetchall()}
-                out = []
-                for d in dests:
-                    b = base_rows.get(d["id"], {"base_ticket": 0, "growth_rate": 0})
-                    series = [calc.forecast(b["base_ticket"], b["growth_rate"], i) for i in range(1, n + 1)]
-                    out.append({"dest_id": d["id"], "city": d["city"], "base_ticket": b["base_ticket"],
-                                "growth_rate": b["growth_rate"], "series": series})
-                return self._send_json({"period": period, "periods": n, "rows": out})
+                ws = calc.weekly_series(conn)
+                out = [{"dest_id": did, "city": r["city"], "base_ticket": r["base"], "growth_rate": r["growth"],
+                        "series": r["series"], "manual": r["manual"]} for did, r in sorted(ws.items())]
+                monthly = []
+                for did, r in sorted(ws.items()):
+                    m = [sum(r["series"][w - 1] for w in calc._month_weeks(mi)) for mi in range(1, 4)]
+                    monthly.append({"dest_id": did, "city": r["city"], "series": m})
+                return self._send_json({"weekly": {"periods": 12, "rows": out},
+                                         "monthly": {"periods": 3, "rows": monthly}})
             if path == "/api/frequency":
                 period = qs.get("period", "weekly")
                 idx = int(qs.get("idx", 1))
@@ -205,18 +202,32 @@ class Handler(BaseHTTPRequestHandler):
                 conn.commit()
                 return self._send_json({"ok": True})
 
-            m = re.match(r"^/api/volume/(weekly|monthly)/(\d+)$", path)
+            m = re.match(r"^/api/volume/weekly/(\d+)$", path)
             if m:
-                period, dest_id = m.group(1), int(m.group(2))
-                table = "volume_weekly" if period == "weekly" else "volume_monthly"
+                dest_id = int(m.group(1))
                 sets, vals = [], []
                 for f in ["base_ticket", "growth_rate"]:
                     if f in body:
                         sets.append(f"{f}=?"); vals.append(body[f])
                 if sets:
                     vals.append(dest_id)
-                    conn.execute(f"UPDATE {table} SET {','.join(sets)} WHERE dest_id=?", vals)
+                    conn.execute(f"UPDATE volume_weekly SET {','.join(sets)} WHERE dest_id=?", vals)
                     conn.commit()
+                return self._send_json({"ok": True})
+
+            m = re.match(r"^/api/volume/manual/(\d+)/(\d+)$", path)
+            if m:
+                dest_id, week_idx = int(m.group(1)), int(m.group(2))
+                ticket = body.get("ticket", None)
+                if ticket is None:
+                    conn.execute("DELETE FROM volume_manual WHERE dest_id=? AND week_idx=?", (dest_id, week_idx))
+                else:
+                    conn.execute(
+                        "INSERT INTO volume_manual(dest_id,week_idx,ticket) VALUES (?,?,?) "
+                        "ON CONFLICT(dest_id,week_idx) DO UPDATE SET ticket=excluded.ticket",
+                        (dest_id, week_idx, ticket),
+                    )
+                conn.commit()
                 return self._send_json({"ok": True})
 
             m = re.match(r"^/api/destinations/(\d+)$", path)
@@ -248,8 +259,6 @@ class Handler(BaseHTTPRequestHandler):
                                  (hub["id"], did, body.get("miles", 100)))
                 conn.execute("INSERT INTO volume_weekly(dest_id,base_ticket,growth_rate) VALUES (?,?,?)",
                              (did, body.get("base_ticket", 100), body.get("growth_rate", 0.01)))
-                conn.execute("INSERT INTO volume_monthly(dest_id,base_ticket,growth_rate) VALUES (?,?,?)",
-                             (did, body.get("base_ticket", 100) * 4.33, 0.04))
                 conn.commit()
                 return self._send_json({"ok": True, "id": did})
             if path == "/api/reset":
@@ -271,7 +280,7 @@ class Handler(BaseHTTPRequestHandler):
                 did = int(m.group(1))
                 conn.execute("DELETE FROM mileage WHERE dest_id=?", (did,))
                 conn.execute("DELETE FROM volume_weekly WHERE dest_id=?", (did,))
-                conn.execute("DELETE FROM volume_monthly WHERE dest_id=?", (did,))
+                conn.execute("DELETE FROM volume_manual WHERE dest_id=?", (did,))
                 conn.execute("DELETE FROM destinations WHERE id=?", (did,))
                 conn.commit()
                 return self._send_json({"ok": True})

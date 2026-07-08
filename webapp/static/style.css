@@ -58,6 +58,7 @@ th, td { border: 1px solid var(--border); padding: 6px 8px; text-align: center; 
 th { background: var(--navy); color: #fff; font-weight: 600; white-space: nowrap; }
 tr:nth-child(even) td { background: var(--grey); }
 td input { width: 78px; padding: 3px 4px; font-size: 12px; border: 1px solid #ccc; border-radius: 3px; text-align:center;}
+td input.is-manual { background: #FFF6CC; border-color: #E0B400; font-weight: 600; }
 td.left, th.left { text-align: left; }
 
 .btn {

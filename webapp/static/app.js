@@ -52,10 +52,10 @@ RENDERERS.dashboard = async function () {
   const top = ranking[0];
   const kpiRow = document.getElementById("kpi-row");
   kpiRow.innerHTML = `
-    <div class="kpi-card"><div class="label">综合建议首选Hub</div><div class="value">${top.city}</div><div class="sub">综合得分 ${top.score.toFixed(3)}</div></div>
+    <div class="kpi-card"><div class="label">综合建议首选Hub（价格·里程·发车路线）</div><div class="value">${top.city}</div><div class="sub">综合得分 ${top.score.toFixed(3)}</div></div>
     <div class="kpi-card"><div class="label">该Hub月总成本(中价场景)</div><div class="value">${fmtCur(top.total_cost.mid)}</div><div class="sub">单票成本 $${top.per_ticket_cost.mid.toFixed(2)}</div></div>
-    <div class="kpi-card"><div class="label">全网月总票数</div><div class="value">${fmtNum(top.total_ticket)}</div><div class="sub">来自05_货量预测(M1)</div></div>
-    <div class="kpi-card"><div class="label">干线周所需车次</div><div class="value">${freqWeekly.linehaul_freq} 班</div><div class="sub">${freqWeekly.linehaul_warning ? '<span class="badge warn">⚠ 超过7班/周上限</span>' : '<span class="badge ok">达标</span>'}</div></div>
+    <div class="kpi-card"><div class="label">全网月总票数</div><div class="value">${fmtNum(top.total_ticket)}</div><div class="sub">M1 = W1-W4 之和</div></div>
+    <div class="kpi-card"><div class="label">干线周所需车次</div><div class="value">${freqWeekly.linehaul_freq} 班</div><div class="sub">${freqWeekly.linehaul_lines > 1 ? `<span class="badge warn">已自动拆为${freqWeekly.linehaul_lines}条线路</span>` : '<span class="badge ok">1条线路达标</span>'}</div></div>
   `;
 
   destroyChart("dash");
@@ -69,10 +69,10 @@ RENDERERS.dashboard = async function () {
     options: { plugins: { legend: { display: false } }, scales: { y: { ticks: { callback: v => "$" + (v/1000) + "k" } } } }
   });
 
-  const anyWarn = freqWeekly.rows.some(r => r.warning) || freqWeekly.linehaul_warning;
+  const anyWarn = freqWeekly.rows.some(r => r.lines > 1) || freqWeekly.linehaul_lines > 1;
   document.getElementById("feas-note").innerHTML = anyWarn
-    ? `<p class="note">⚠ 当前假设货量下，干线周所需车次为 ${freqWeekly.linehaul_freq} 班，超过「每条线路最多7班/周」的运力上限（合计货量 ${fmtNum(freqWeekly.total_ticket)} 票）。建议：拆分为多条干线线路，或评估更大运力车型。</p>`
-    : `<p class="muted">当前假设货量下，所有线路班次均在7班/周以内，运力可行。</p>`;
+    ? `<p class="note">⚠ 当前假设货量下，干线周所需车次为 ${freqWeekly.linehaul_freq} 班，超过「每条线路最多7班/周」的单线路上限（合计货量 ${fmtNum(freqWeekly.total_ticket)} 票）。系统已自动拆分为 ${freqWeekly.linehaul_lines} 条并行干线线路，班次可行——但线路数越多运营越复杂，仍建议结合真实货量评估更大运力车型。</p>`
+    : `<p class="muted">当前假设货量下，所有线路班次均在7班/周以内，单线路即可满足，运力可行。</p>`;
 };
 
 // ================================================================
@@ -157,64 +157,95 @@ RENDERERS.data = async function () {
 // ================================================================
 // 3. Volume forecast
 // ================================================================
+// 口径统一：只有一套周序列(W1-W12)，可选逐周手动覆盖；"月"(M1-M3)不再单独预测，
+// 而是固定=连续4周之和（结算月，非日历月），由后端 calc.py 统一派生，避免和Excel各算各的。
 RENDERERS.volume = async function () {
   const root = document.getElementById("page-volume");
-  root.innerHTML = `<h1 class="page-title">货量假设与预测</h1><p class="page-sub">周维度 W1-W12 / 月维度 M1-M3，公式=基准值×(1+增长率)^期数</p>
+  root.innerHTML = `<h1 class="page-title">货量假设与预测</h1><p class="page-sub">周维度 W1-W12（基准值×(1+增长率)^期数，可逐周手动覆盖）；月维度 M1-M3 = 连续4周之和，自动派生不可单独编辑</p>
     <div class="toolbar">
-      <label>时间维度：</label>
-      <select id="vol-period"><option value="weekly">周(W1-W12)</option><option value="monthly">月(M1-M3)</option></select>
+      <label>视图：</label>
+      <select id="vol-period"><option value="weekly">周 W1-W12（可编辑）</option><option value="monthly">月 M1-M3（自动汇总，只读）</option></select>
       <label>目的地趋势图：</label>
       <select id="vol-dest"></select>
     </div>
-    <div class="panel"><h2 id="vol-chart-title">目的地预测趋势</h2><canvas id="chart-vol" height="80"></canvas></div>
-    <div class="panel"><h2>明细表（可编辑基准值与增长率）</h2><div id="vol-table"></div></div>`;
+    <div class="panel"><h2 id="vol-chart-title">目的地趋势</h2><canvas id="chart-vol" height="80"></canvas></div>
+    <div class="panel" id="vol-panel"><h2 id="vol-table-title">明细表</h2><div id="vol-table"></div></div>`;
 
   const periodSel = document.getElementById("vol-period");
   const destSel = document.getElementById("vol-dest");
+  let full = null;
 
-  async function load() {
-    const period = periodSel.value;
-    const data = await get(`/api/volume?period=${period}`);
-    destSel.innerHTML = data.rows.map(r => `<option value="${r.dest_id}">${r.city}</option>`).join("");
+  function seriesFor(period) { return period === "weekly" ? full.weekly.rows : full.monthly.rows; }
 
-    const head = `<tr><th class="left">目的地</th><th>基准${period==='weekly'?'周':'月'}票数</th><th>增长率</th>${data.rows[0].series.map((_, i) => `<th>${period==='weekly'?'W':'M'}${i+1}</th>`).join("")}<th></th></tr>`;
-    const rows = data.rows.map(r => `<tr data-dest="${r.dest_id}">
+  async function reload() { full = await get("/api/volume"); }
+
+  function renderWeekly() {
+    document.getElementById("vol-table-title").textContent = "周度明细（黄底=手动实际值，覆盖预测；留空则自动按基准值×(1+增长率)预测）";
+    const rows = full.weekly.rows;
+    const head = `<tr><th class="left">目的地</th><th>基准周票数</th><th>增长率</th>${rows[0].series.map((_, i) => `<th>W${i+1}</th>`).join("")}<th></th></tr>`;
+    const body = rows.map(r => `<tr data-dest="${r.dest_id}">
       <td class="left">${r.city}</td>
       <td><input class="v-base" type="number" value="${r.base_ticket}"></td>
       <td><input class="v-growth" type="number" step="0.001" value="${r.growth_rate}"></td>
-      ${r.series.map(v => `<td>${fmtNum(v)}</td>`).join("")}
-      <td><button class="btn secondary v-save">保存</button></td>
+      ${r.series.map((v, i) => `<td><input class="v-week ${r.manual[i] !== null ? 'is-manual' : ''}" data-week="${i+1}" type="number" value="${fmtNum(v)}"></td>`).join("")}
+      <td><button class="btn secondary v-save">保存基准</button> <button class="btn secondary v-clear">清除手动值</button></td>
     </tr>`).join("");
-    document.getElementById("vol-table").innerHTML = `<table><thead>${head}</thead><tbody>${rows}</tbody></table>`;
+    document.getElementById("vol-table").innerHTML = `<table><thead>${head}</thead><tbody>${body}</tbody></table>`;
+
     document.querySelectorAll(".v-save").forEach(btn => btn.addEventListener("click", async (e) => {
       const tr = e.target.closest("tr");
-      await put(`/api/volume/${period}/${tr.dataset.dest}`, {
+      await put(`/api/volume/weekly/${tr.dataset.dest}`, {
         base_ticket: parseFloat(tr.querySelector(".v-base").value),
         growth_rate: parseFloat(tr.querySelector(".v-growth").value),
       });
-      toast("已保存"); load();
+      toast("基准值已保存"); await reload(); renderWeekly(); drawChart();
     }));
-    drawChart(data);
+    document.querySelectorAll(".v-week").forEach(inp => inp.addEventListener("change", async (e) => {
+      const tr = e.target.closest("tr");
+      await put(`/api/volume/manual/${tr.dataset.dest}/${inp.dataset.week}`, { ticket: parseFloat(inp.value) });
+      toast("已设为手动实际值"); await reload(); renderWeekly(); drawChart();
+    }));
+    document.querySelectorAll(".v-clear").forEach(btn => btn.addEventListener("click", async (e) => {
+      const tr = e.target.closest("tr");
+      for (let w = 1; w <= 12; w++) await put(`/api/volume/manual/${tr.dataset.dest}/${w}`, { ticket: null });
+      toast("已清除手动值，恢复预测"); await reload(); renderWeekly(); drawChart();
+    }));
   }
 
-  function drawChart(data) {
+  function renderMonthly() {
+    document.getElementById("vol-table-title").textContent = "月度明细（只读，= 对应4周周度数据之和：M1=W1-W4，M2=W5-W8，M3=W9-W12）";
+    const rows = full.monthly.rows;
+    const head = `<tr><th class="left">目的地</th>${rows[0].series.map((_, i) => `<th>M${i+1}</th>`).join("")}</tr>`;
+    const body = rows.map(r => `<tr><td class="left">${r.city}</td>${r.series.map(v => `<td>${fmtNum(v)}</td>`).join("")}</tr>`).join("");
+    document.getElementById("vol-table").innerHTML = `<table><thead>${head}</thead><tbody>${body}</tbody></table>`;
+  }
+
+  function drawChart() {
     const period = periodSel.value;
-    const destId = parseInt(destSel.value) || data.rows[0].dest_id;
-    const row = data.rows.find(r => r.dest_id === destId) || data.rows[0];
-    document.getElementById("vol-chart-title").textContent = `${row.city} — ${period === 'weekly' ? '周' : '月'}度预测趋势`;
+    const rows = seriesFor(period);
+    const destId = parseInt(destSel.value) || rows[0].dest_id;
+    const row = rows.find(r => r.dest_id === destId) || rows[0];
+    document.getElementById("vol-chart-title").textContent = `${row.city} — ${period === 'weekly' ? '周' : '月'}度趋势`;
     destroyChart("vol");
     const ctx = document.getElementById("chart-vol");
     charts.vol = new Chart(ctx, {
       type: "line",
       data: { labels: row.series.map((_, i) => (period==='weekly'?'W':'M')+(i+1)),
-        datasets: [{ label: "预测票数", data: row.series, borderColor: "#1F4E78", backgroundColor: "rgba(31,78,120,.15)", fill: true, tension: .25 }] },
+        datasets: [{ label: "票数", data: row.series, borderColor: "#1F4E78", backgroundColor: "rgba(31,78,120,.15)", fill: true, tension: .25 }] },
       options: { plugins: { legend: { display: false } } }
     });
   }
 
-  periodSel.addEventListener("change", load);
-  destSel.addEventListener("change", async () => { drawChart(await get(`/api/volume?period=${periodSel.value}`)); });
-  await load();
+  function render() {
+    destSel.innerHTML = full.weekly.rows.map(r => `<option value="${r.dest_id}">${r.city}</option>`).join("");
+    if (periodSel.value === "weekly") renderWeekly(); else renderMonthly();
+    drawChart();
+  }
+
+  periodSel.addEventListener("change", render);
+  destSel.addEventListener("change", drawChart);
+  await reload();
+  render();
 };
 
 // ================================================================
@@ -225,10 +256,10 @@ RENDERERS.costparams = async function () {
   const params = await get("/api/params");
   const pmap = {}; params.forEach(p => pmap[p.key] = p);
 
-  root.innerHTML = `<h1 class="page-title">成本参数设置</h1><p class="page-sub">车辆容量 · 支线单价 · 干线三场景单价 · 综合评分权重</p>
+  root.innerHTML = `<h1 class="page-title">成本参数设置</h1><p class="page-sub">车辆容量 · 支线单价 · 干线三场景单价 · 综合评分权重（价格/里程/发车路线）</p>
     <div class="grid2">
       <div class="panel"><h2>基础参数</h2><div id="basic-params"></div></div>
-      <div class="panel"><h2>综合得分权重（建议合计=100%）</h2><div id="weight-params"></div></div>
+      <div class="panel"><h2>综合得分权重（价格·里程·发车路线，建议合计=100%）</h2><div id="weight-params"></div></div>
     </div>
     <button class="btn" id="save-params">保存全部参数</button>`;
 
@@ -238,14 +269,13 @@ RENDERERS.costparams = async function () {
     ["scenario_low", "干线场景1-低价($/mile)"],
     ["scenario_mid", "干线场景2-中价($/mile，默认)"],
     ["scenario_high", "干线场景3-高价($/mile)"],
-    ["max_trips_per_week", "每条线路每周最多班次"],
-    ["weeks_per_month", "月度换算周数"],
+    ["max_trips_per_week", "每条线路每周最多班次（超出自动拆线）"],
+    ["weeks_per_month", "仓租/人工 月↔周换算周数"],
   ];
   const weightKeys = [
-    ["weight_cost", "总成本权重"],
-    ["weight_perticket", "单票成本权重"],
-    ["weight_mileage", "平均支线里程权重"],
-    ["weight_feasibility", "班次可行性权重"],
+    ["weight_price", "价格权重（总成本，中价场景）"],
+    ["weight_mileage", "里程权重（平均支线里程）"],
+    ["weight_route", "发车路线权重（全网行驶总里程，越少越优）"],
   ];
   function rows(keys) {
     return keys.map(([k, label]) => `<div style="margin-bottom:10px;">
@@ -269,7 +299,7 @@ RENDERERS.costparams = async function () {
 // ================================================================
 RENDERERS.ranking = async function () {
   const root = document.getElementById("page-ranking");
-  root.innerHTML = `<h1 class="page-title">Hub排名对比</h1><p class="page-sub">三种干线场景敏感性分析 + 综合得分建议</p>
+  root.innerHTML = `<h1 class="page-title">Hub排名对比</h1><p class="page-sub">评估标准：价格(总成本) · 里程(平均支线里程) · 发车路线(全网行驶总里程) · 三种干线场景敏感性分析</p>
     <div class="toolbar">
       <label>时间维度：</label>
       <select id="rk-period"><option value="monthly" selected>月</option><option value="weekly">周</option></select>
@@ -300,20 +330,22 @@ RENDERERS.ranking = async function () {
       options: { scales: { y: { ticks: { callback: v => "$" + (v/1000) + "k" } } } }
     });
 
-    const head = `<tr><th class="left">Hub</th><th>总成本-低</th><th>总成本-中</th><th>总成本-高</th>
-      <th>单票成本(中)</th><th>平均支线里程</th><th>班次可行性</th><th>综合得分</th><th>综合排名</th></tr>`;
+    const head = `<tr><th class="left">Hub</th><th>价格：总成本-低</th><th>价格：总成本-中</th><th>价格：总成本-高</th>
+      <th>单票成本(中，参考)</th><th>里程：平均支线里程</th><th>发车路线：全网行驶总里程</th><th>需要线路数(参考)</th><th>综合得分</th><th>综合排名</th></tr>`;
+    const minMiles = Math.min(...rk.map(x => x.total_miles_driven));
     const rows = rk.map(r => `<tr>
       <td class="left"><b>${r.city}</b></td>
       <td>${fmtCur(r.total_cost.low)}</td><td>${fmtCur(r.total_cost.mid)}</td><td>${fmtCur(r.total_cost.high)}</td>
       <td>$${r.per_ticket_cost.mid.toFixed(2)}</td><td>${fmtNum(r.avg_mileage,1)} mi</td>
-      <td>${r.feasible ? '<span class="badge ok">达标</span>' : '<span class="badge warn">⚠预警</span>'}</td>
+      <td>${r.total_miles_driven > minMiles ? `<span class="badge warn">${fmtNum(r.total_miles_driven)} mi</span>` : `<span class="badge ok">${fmtNum(r.total_miles_driven)} mi</span>`}</td>
+      <td>${r.total_lines} 条</td>
       <td>${r.score.toFixed(3)}</td><td><b>${r.rank}</b></td>
     </tr>`).join("");
     document.getElementById("rk-table").innerHTML = `<table><thead>${head}</thead><tbody>${rows}</tbody></table>`;
 
     const top = rk[0];
     document.getElementById("rk-conclusion").innerHTML =
-      `<p><b>${top.city}</b> 综合得分最高（${top.score.toFixed(3)}），建议作为首选Hub城市（默认中价场景，请结合三场景敏感性与实际数据复核）。</p>`;
+      `<p><b>${top.city}</b> 综合得分最高（${top.score.toFixed(3)}），建议作为首选Hub城市——评分按价格/里程/发车路线三项加权（默认各约1/3，可在"成本参数设置"调整），默认中价场景，请结合三场景敏感性与实际数据复核。</p>`;
   }
   document.getElementById("rk-refresh").addEventListener("click", load);
   await load();
@@ -354,20 +386,22 @@ RENDERERS.routes = async function () {
     const mrows = mileage.filter(m => m.hub_id === hubId);
     const mmap = {}; mrows.forEach(m => mmap[m.dest_id] = m.miles);
 
-    const head = `<tr><th class="left">目的地</th><th>里程(mi)</th><th>预测票数</th><th>所需车次</th><th>超限预警</th><th>线路成本($)</th></tr>`;
+    const head = `<tr><th class="left">目的地</th><th>里程(mi)</th><th>预测票数</th><th>所需车次</th><th>建议线路数</th><th>线路成本($)</th></tr>`;
     const rows = freq.rows.map(r => {
       const miles = mmap[r.dest_id] || 0;
       const cost = miles * spokeRateParam * r.freq;
-      return { city: r.city, miles, ticket: r.ticket, freq: r.freq, warning: r.warning, cost };
+      return { city: r.city, miles, ticket: r.ticket, freq: r.freq, lines: r.lines, cost };
     });
     lastRows = rows;
     const bodyHtml = rows.map(r => `<tr>
       <td class="left">${r.city}</td><td>${fmtNum(r.miles,1)}</td><td>${fmtNum(r.ticket)}</td><td>${r.freq}</td>
-      <td>${r.warning ? '<span class="badge warn">⚠超限</span>' : '<span class="badge ok">正常</span>'}</td>
+      <td>${r.lines > 1 ? `<span class="badge warn">自动拆为${r.lines}条</span>` : '<span class="badge ok">1条</span>'}</td>
       <td>${fmtCur(r.cost)}</td></tr>`).join("");
     const totalCost = rows.reduce((s, r) => s + r.cost, 0);
-    document.getElementById("rt-table").innerHTML = `<table><thead>${head}</thead><tbody>${bodyHtml}
-      <tr><td class="left"><b>合计</b></td><td></td><td></td><td></td><td></td><td><b>${fmtCur(totalCost)}</b></td></tr>
+    const lhRow = `<tr><td class="left"><b>Hub进货干线</b></td><td>-</td><td>${fmtNum(freq.total_ticket)}</td><td>${freq.linehaul_freq}</td>
+      <td>${freq.linehaul_lines > 1 ? `<span class="badge warn">自动拆为${freq.linehaul_lines}条</span>` : '<span class="badge ok">1条</span>'}</td><td>-</td></tr>`;
+    document.getElementById("rt-table").innerHTML = `<table><thead>${head}</thead><tbody>${bodyHtml}${lhRow}
+      <tr><td class="left"><b>支线合计</b></td><td></td><td></td><td></td><td></td><td><b>${fmtCur(totalCost)}</b></td></tr>
       </tbody></table>`;
   }
 
@@ -375,8 +409,8 @@ RENDERERS.routes = async function () {
   document.getElementById("rt-hub").addEventListener("change", load);
   document.getElementById("rt-period").addEventListener("change", load);
   document.getElementById("rt-export").addEventListener("click", () => {
-    let csv = "目的地,里程(mi),预测票数,所需车次,超限预警,线路成本($)\n";
-    lastRows.forEach(r => { csv += `${r.city},${r.miles},${r.ticket.toFixed(1)},${r.freq},${r.warning?'超限':'正常'},${r.cost.toFixed(2)}\n`; });
+    let csv = "目的地,里程(mi),预测票数,所需车次,建议线路数,线路成本($)\n";
+    lastRows.forEach(r => { csv += `${r.city},${r.miles},${r.ticket.toFixed(1)},${r.freq},${r.lines},${r.cost.toFixed(2)}\n`; });
     downloadCsv(csv, `路线规划_${lastHubCity}.csv`);
   });
   await load();
@@ -462,14 +496,23 @@ RENDERERS.settings = async function () {
     </div>
     <div class="panel"><h2>颜色/标记规范（与Excel模型一致）</h2>
       <table><thead><tr><th class="left">标记</th><th class="left">含义</th></tr></thead><tbody>
-      <tr><td class="left">黄色底色/占位输入框</td><td class="left">关键假设，当前为占位数据，请替换为真实数据（仓租、人工、里程、货量）</td></tr>
+      <tr><td class="left">黄色底色输入框（货量页）</td><td class="left">手动实际票数，覆盖预测值；留空则自动按基准值×(1+增长率)预测</td></tr>
       <tr><td class="left">表格中的可编辑输入框</td><td class="left">修改后自动保存至数据库，所有下游计算（成本、排名）会自动重新生效</td></tr>
       </tbody></table>
     </div>
+    <div class="panel"><h2>数据来源说明</h2>
+      <table><thead><tr><th class="left">数据项</th><th class="left">状态</th></tr></thead><tbody>
+      <tr><td class="left">仓租($/sqft/月)、人工时薪($/hr)</td><td class="left">已替换为2025-2026市场调研估算值（Miami/Orlando/Tampa行业报告 + Indeed地区薪资均值，Jacksonville时薪缺少城市级样本，按周边及全州水平推算），非合同报价，仍建议用实际报价核实</td></tr>
+      <tr><td class="left">员工人数、仓库面积</td><td class="left">运营假设占位值，需业务方按实际编制确定</td></tr>
+      <tr><td class="left">支线/干线里程</td><td class="left">占位估算值，等待实测公路里程替换</td></tr>
+      <tr><td class="left">货量</td><td class="left">可在"货量预测"页逐周填入手动实际值；未填的周次继续用基准值+增长率预测</td></tr>
+      </tbody></table>
+    </div>
     <div class="panel"><h2>关于</h2>
-      <p class="muted">Florida Hub Network Planning System v1<br>
+      <p class="muted">Florida Hub Network Planning System v1.1<br>
       对应设计文档：FL_Hub_Network_Planning_Model_设计蓝图_v1.docx<br>
-      后端：Python标准库(http.server + sqlite3)，前端：原生JS + Chart.js，无需安装第三方依赖。</p>
+      后端：Python标准库(http.server + sqlite3)，前端：原生JS + Chart.js，无需安装第三方依赖。<br>
+      v1.1更新：仓租/人工替换为市场调研值；周/月货量口径统一（月=4周之和，不再独立预测）；货量支持逐周手动填写；超7班/周自动拆分为多条线路；Hub评分改为价格/里程/发车路线三维度。</p>
     </div>`;
   document.getElementById("reset-btn").addEventListener("click", async () => {
     if (!confirm("确认重置？这将清除所有手动修改，恢复为初始假设数据。")) return;
