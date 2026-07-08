@@ -103,7 +103,7 @@ def cost_summary(conn, period, idx):
             labor = hub["headcount"] * hub["hourly_wage"] * hub["weekly_hours"] * weeks_per_month
 
         linehaul_cost = {k: lh_miles * rate * freq["linehaul_freq"] for k, rate in scenarios.items()}
-        total_cost = {k: rent + labor + linehaul_cost[k] for k in scenarios}
+        total_cost = {k: spoke_total + rent + labor + linehaul_cost[k] for k in scenarios}
 
         avg_mileage = (sum(hub_mileage.values()) / len(hub_mileage)) if hub_mileage else 0
         total_ticket = freq["total_ticket"]
