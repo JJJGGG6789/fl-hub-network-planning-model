@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Florida Hub Network Planning System</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+</head>
+<body>
+<div id="app">
+  <div id="sidebar">
+    <div class="brand">Florida Hub<br>Network Planning
+      <small>大件尾程配送 · Hub选址系统</small>
+    </div>
+    <nav id="nav">
+      <div class="tab" data-page="dashboard">1. 总览 Dashboard</div>
+      <div class="tab" data-page="data">2. 数据管理</div>
+      <div class="tab" data-page="volume">3. 货量预测</div>
+      <div class="tab" data-page="costparams">4. 成本参数设置</div>
+      <div class="tab" data-page="ranking">5. Hub对比分析</div>
+      <div class="tab" data-page="routes">6. 路线规划</div>
+      <div class="tab" data-page="reports">7. 报表中心</div>
+      <div class="tab" data-page="settings">8. 系统设置</div>
+    </nav>
+  </div>
+  <div id="main">
+    <section id="page-dashboard" class="page"></section>
+    <section id="page-data" class="page"></section>
+    <section id="page-volume" class="page"></section>
+    <section id="page-costparams" class="page"></section>
+    <section id="page-ranking" class="page"></section>
+    <section id="page-routes" class="page"></section>
+    <section id="page-reports" class="page"></section>
+    <section id="page-settings" class="page"></section>
+  </div>
+</div>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>
