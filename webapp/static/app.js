@@ -527,51 +527,59 @@ function downloadCsv(csvContent, filename) {
 }
 
 // ================================================================
-// 7. Route heat map
+// 7. Route heat map + routing optimizer
 // ================================================================
 RENDERERS.map = async function () {
   const root = document.getElementById("page-map");
-  root.innerHTML = `<h1 class="page-title">路线热力图</h1><p class="page-sub">地图可视化：Hub出发点 · 目的地热力 · 干线/支线运输连线 · 点击地图可临时选择新出发点</p>
+  root.innerHTML = `<h1 class="page-title">路线热力图</h1><p class="page-sub">可自选出发点和途径点，自动生成节省价格/路程的支线运输方案，并评估货量、车次和线路数</p>
     <div class="toolbar">
       <label>候选Hub：</label><select id="map-hub"></select>
       <label>时间维度：</label><select id="map-period"><option value="weekly">周</option><option value="monthly" selected>月</option></select>
       <label>期数：</label><input type="number" id="map-idx" value="1" min="1" style="width:70px;">
-      <label><input type="checkbox" id="map-show-spoke" checked> 支线</label>
-      <label><input type="checkbox" id="map-show-linehaul" checked> 干线</label>
-      <button class="btn" id="map-refresh">刷新地图</button>
+      <label>地图点击：</label>
+      <select id="map-click-mode"><option value="origin">设置出发点</option><option value="waypoint">添加途径点</option></select>
+      <label><input type="checkbox" id="map-show-spoke" checked> 显示派送线</label>
+      <label><input type="checkbox" id="map-show-linehaul" checked> 显示干线/途径线</label>
+      <button class="btn" id="map-refresh">生成方案</button>
+      <button class="btn secondary" id="map-clear-points">清空自选点</button>
     </div>
     <div class="map-layout">
       <div id="network-map"></div>
       <div class="map-side">
-        <h2>网络分析</h2>
+        <h2>路线方案</h2>
         <div id="map-stats"><p class="muted">加载中...</p></div>
         <div class="map-legend">
-          <span><i class="legend-dot" style="background:#1F4E78"></i>Hub</span>
-          <span><i class="legend-dot" style="background:#FF8F00"></i>支线</span>
-          <span><i class="legend-dot" style="background:#1565C0"></i>干线</span>
+          <span><i class="legend-dot" style="background:#1F4E78"></i>出发点/Hub</span>
+          <span><i class="legend-dot" style="background:#7E57C2"></i>途径点</span>
+          <span><i class="legend-dot" style="background:#FF8F00"></i>派送线</span>
+          <span><i class="legend-dot" style="background:#1565C0"></i>干线/途径线</span>
           <span><i class="legend-dot" style="background:#C00000"></i>货量热力</span>
         </div>
-        <h3>地图选点</h3>
-        <p class="muted">点击地图任意位置，可临时预览从该点出发到所有目的地的支线网络。要纳入正式Hub排名，点击保存为候选Hub。</p>
-        <div id="custom-origin-box"><p class="muted">尚未选择地图点</p></div>
+        <h3>自选出发点/途径点</h3>
+        <p class="muted">选择点击模式后在地图上点选。途径点代表可中转/分拨的城市节点；系统会把目的地分配给最近节点，并计算方案。</p>
+        <div id="custom-origin-box"><p class="muted">出发点：当前候选Hub</p></div>
+        <div id="waypoint-box"><p class="muted">途径点：暂无</p></div>
       </div>
-    </div>`;
+    </div>
+    <div class="panel"><h2>派送方案明细</h2><div id="route-plan-table"><p class="muted">生成中...</p></div></div>`;
 
   if (typeof L === "undefined") {
     document.getElementById("network-map").innerHTML = `<div style="padding:24px;color:#C00000;">地图组件 Leaflet 未加载。请确认浏览器可访问 CDN，或后续改为本地离线地图包。</div>`;
     return;
   }
 
-  const [hubs, dests, mileage, linehaul, freq] = await Promise.all([
-    get("/api/hubs"),
-    get("/api/destinations"),
-    get("/api/mileage"),
-    get("/api/linehaul"),
-    get("/api/frequency?period=monthly&idx=1"),
+  const [hubs, dests, mileage, linehaul, params] = await Promise.all([
+    get("/api/hubs"), get("/api/destinations"), get("/api/mileage"), get("/api/linehaul"), get("/api/params"),
   ]);
+  const pmap = {}; params.forEach(p => pmap[p.key] = p.value);
+  const spokeRate = pmap.spoke_rate || 3.5;
+  const maxTrips = pmap.max_trips_per_week || 7;
+  const roadFactor = 1.22; // straight-line to road-mile approximation for custom map points
+
   const hubSel = document.getElementById("map-hub");
   hubSel.innerHTML = hubs.map(h => `<option value="${h.id}">${h.city}</option>`).join("");
   let customOrigin = null;
+  let waypoints = [];
   let map = null;
   let layers = [];
 
@@ -579,140 +587,189 @@ RENDERERS.map = async function () {
     const lat = Number(o.lat), lng = Number(o.lng);
     return Number.isFinite(lat) && Number.isFinite(lng) ? [lat, lng] : null;
   }
+  function haversineMiles(a, b) {
+    const R = 3958.8;
+    const toRad = d => d * Math.PI / 180;
+    const lat1 = toRad(Number(a.lat)), lat2 = toRad(Number(b.lat));
+    const dLat = lat2 - lat1, dLng = toRad(Number(b.lng) - Number(a.lng));
+    const x = Math.sin(dLat/2)**2 + Math.cos(lat1)*Math.cos(lat2)*Math.sin(dLng/2)**2;
+    return 2 * R * Math.asin(Math.sqrt(x)) * roadFactor;
+  }
+  function clearLayers() { layers.forEach(layer => layer.remove()); layers = []; }
+  function add(layer) { layer.addTo(map); layers.push(layer); return layer; }
+  function linesNeeded(freq) { return Math.ceil((freq || 0) / maxTrips); }
 
-  function clearLayers() {
-    layers.forEach(layer => layer.remove());
-    layers = [];
+  function orderWaypoints(origin, points) {
+    const remaining = [...points];
+    const ordered = [];
+    let cur = origin;
+    while (remaining.length) {
+      let bestIdx = 0, bestDist = Infinity;
+      remaining.forEach((p, i) => {
+        const d = haversineMiles(cur, p);
+        if (d < bestDist) { bestDist = d; bestIdx = i; }
+      });
+      const next = remaining.splice(bestIdx, 1)[0];
+      ordered.push(next);
+      cur = next;
+    }
+    return ordered;
   }
 
-  function add(layer) {
-    layer.addTo(map);
-    layers.push(layer);
-    return layer;
+  function buildPlan(origin, freqNow, selectedHub, useCustom) {
+    const destById = {}; dests.forEach(d => { destById[d.id] = d; });
+    const mileageByDest = {};
+    mileage.filter(m => m.hub_id === selectedHub.id).forEach(m => { mileageByDest[m.dest_id] = m.miles; });
+    const destRows = freqNow.rows.map(r => ({ ...r, ...(destById[r.dest_id] || {}) })).filter(r => latlng(r));
+    const orderedWps = orderWaypoints(origin, waypoints);
+    const stops = [{ key: "origin", name: origin.city, lat: origin.lat, lng: origin.lng, type: "origin" }, ...orderedWps];
+
+    const directMiles = destRows.reduce((sum, r) => {
+      const dist = (!useCustom && mileageByDest[r.dest_id]) ? mileageByDest[r.dest_id] : haversineMiles(origin, r);
+      return sum + dist * r.freq;
+    }, 0);
+
+    const groups = stops.map(s => ({ ...s, rows: [], tickets: 0, trucks: 0, localMiles: 0 }));
+    destRows.forEach(r => {
+      let best = groups[0], bestDist = Infinity;
+      groups.forEach(g => {
+        const d = haversineMiles(g, r);
+        if (d < bestDist) { bestDist = d; best = g; }
+      });
+      const costDist = (best.key === "origin" && !useCustom && mileageByDest[r.dest_id]) ? mileageByDest[r.dest_id] : bestDist;
+      best.rows.push({ ...r, dist: costDist });
+      best.tickets += r.ticket;
+      best.trucks += r.freq;
+      best.localMiles += costDist * r.freq;
+    });
+
+    let transferMiles = 0;
+    let transferTruckMiles = 0;
+    const trunkSegments = [];
+    let current = origin;
+    orderedWps.forEach((wp, idx) => {
+      const remainingTrucks = groups.slice(idx + 1).reduce((s, g) => s + g.trucks, 0);
+      const d = haversineMiles(current, wp);
+      transferMiles += d;
+      transferTruckMiles += d * Math.max(1, remainingTrucks);
+      trunkSegments.push({ from: current.city, to: wp.city, miles: d, trucks: remainingTrucks, cost: d * Math.max(1, remainingTrucks) * spokeRate });
+      current = wp;
+    });
+
+    const localMiles = groups.reduce((s, g) => s + g.localMiles, 0);
+    const planMiles = localMiles + transferTruckMiles;
+    const directCost = directMiles * spokeRate;
+    const planCost = planMiles * spokeRate;
+    return { destRows, orderedWps, groups, trunkSegments, directMiles, planMiles, directCost, planCost, transferMiles, localMiles };
   }
 
-  async function renderMap(useCustom = false) {
+  function renderPointBoxes() {
+    document.getElementById("custom-origin-box").innerHTML = customOrigin
+      ? `<div class="map-stat"><span>出发点</span><b>${customOrigin.city}</b></div><div class="map-stat"><span>经纬度</span><b>${customOrigin.lat.toFixed(4)}, ${customOrigin.lng.toFixed(4)}</b></div>`
+      : `<p class="muted">出发点：当前候选Hub</p>`;
+    document.getElementById("waypoint-box").innerHTML = waypoints.length
+      ? waypoints.map((p, i) => `<div class="map-stat"><span>途径点 ${i+1}</span><b>${p.city}<br>${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}</b></div>`).join("")
+      : `<p class="muted">途径点：暂无</p>`;
+  }
+
+  async function renderMap() {
     const period = document.getElementById("map-period").value;
     const idx = document.getElementById("map-idx").value || 1;
     const [freqNow, rankNow] = await Promise.all([
-      get(`/api/frequency?period=${period}&idx=${idx}`),
-      get(`/api/ranking?period=${period}&idx=${idx}`),
+      get(`/api/frequency?period=${period}&idx=${idx}`), get(`/api/ranking?period=${period}&idx=${idx}`),
     ]);
     const selectedHub = hubs.find(h => h.id === parseInt(hubSel.value)) || hubs[0];
-    const origin = useCustom && customOrigin
-      ? { id: "custom", city: "地图选点", lat: customOrigin.lat, lng: customOrigin.lng }
-      : selectedHub;
+    const useCustom = !!customOrigin;
+    const origin = useCustom ? customOrigin : selectedHub;
     const originLL = latlng(origin);
     if (!originLL) {
-      document.getElementById("map-stats").innerHTML = `<p class="note">当前出发点缺少经纬度，请在数据管理中补充 lat/lng，或直接点击地图选点。</p>`;
+      document.getElementById("map-stats").innerHTML = `<p class="note">当前出发点缺少经纬度，请在数据管理中补充 Lat/Lng，或在地图上设置出发点。</p>`;
       return;
     }
 
     if (!map) {
       map = L.map("network-map", { preferCanvas: true }).setView([28.2, -82.0], 6);
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 12,
-        attribution: "&copy; OpenStreetMap contributors",
-      }).addTo(map);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 12, attribution: "&copy; OpenStreetMap contributors" }).addTo(map);
       map.on("click", (e) => {
-        customOrigin = { lat: e.latlng.lat, lng: e.latlng.lng };
-        document.getElementById("custom-origin-box").innerHTML = `<div class="map-stat"><span>经纬度</span><b>${customOrigin.lat.toFixed(4)}, ${customOrigin.lng.toFixed(4)}</b></div>
-          <button class="btn secondary" id="preview-custom-origin">预览从此点出发</button>
-          <button class="btn" id="save-custom-hub">保存为候选Hub</button>`;
-        document.getElementById("preview-custom-origin").addEventListener("click", () => renderMap(true));
-        document.getElementById("save-custom-hub").addEventListener("click", async () => {
-          const city = prompt("请输入该出发点的Hub名称：", `Map Hub ${customOrigin.lat.toFixed(2)},${customOrigin.lng.toFixed(2)}`);
-          if (!city) return;
-          await post("/api/hubs", { city, county: "", lat: customOrigin.lat, lng: customOrigin.lng, linehaul_miles: 400, miles: 100 });
-          toast("已保存为候选Hub：" + city);
-          RENDERERS.map();
-        });
+        const mode = document.getElementById("map-click-mode").value;
+        if (mode === "origin") {
+          customOrigin = { city: "自选出发点", lat: e.latlng.lat, lng: e.latlng.lng };
+        } else {
+          waypoints.push({ key: "wp" + Date.now(), city: "途径点" + (waypoints.length + 1), lat: e.latlng.lat, lng: e.latlng.lng, type: "waypoint" });
+        }
+        renderPointBoxes();
+        renderMap();
       });
     }
     setTimeout(() => map.invalidateSize(), 50);
     clearLayers();
 
-    const destById = {};
-    dests.forEach(d => { destById[d.id] = d; });
-    const freqById = {};
-    freqNow.rows.forEach(r => { freqById[r.dest_id] = r; });
-    const mileageByDest = {};
-    mileage.filter(m => m.hub_id === selectedHub.id).forEach(m => { mileageByDest[m.dest_id] = m.miles; });
+    const plan = buildPlan(origin, freqNow, selectedHub, useCustom);
     const maxTicket = Math.max(1, ...freqNow.rows.map(r => r.ticket));
 
-    add(L.circleMarker(originLL, {
-      radius: 9, color: "#1F4E78", fillColor: "#1F4E78", fillOpacity: 0.95, weight: 2,
-    }).bindPopup(`<b>${origin.city}</b><br>出发Hub`));
-
+    add(L.circleMarker(originLL, { radius: 10, color: "#1F4E78", fillColor: "#1F4E78", fillOpacity: .95, weight: 2 }).bindPopup(`<b>${origin.city}</b><br>出发点`));
     hubs.forEach((h, i) => {
-      const ll = latlng(h);
-      if (!ll || h.id === selectedHub.id) return;
-      add(L.circleMarker(ll, {
-        radius: 6, color: "#5B8DEF", fillColor: hubColor(h.city, i), fillOpacity: 0.65, weight: 1,
-      }).bindPopup(`<b>${h.city}</b><br>候选Hub`));
+      const ll = latlng(h); if (!ll || (h.id === selectedHub.id && !useCustom)) return;
+      add(L.circleMarker(ll, { radius: 6, color: "#5B8DEF", fillColor: hubColor(h.city, i), fillOpacity: .65, weight: 1 }).bindPopup(`<b>${h.city}</b><br>候选Hub`));
+    });
+    plan.orderedWps.forEach((wp, i) => {
+      add(L.circleMarker(latlng(wp), { radius: 8, color: "#7E57C2", fillColor: "#7E57C2", fillOpacity: .92, weight: 2 }).bindPopup(`<b>途径点 ${i+1}</b><br>${wp.lat.toFixed(4)}, ${wp.lng.toFixed(4)}`));
     });
 
-    let spokeMilesDriven = 0;
-    let plottedDests = 0;
-    freqNow.rows.forEach(r => {
-      const d = destById[r.dest_id];
-      const dLL = d && latlng(d);
-      if (!dLL) return;
-      plottedDests += 1;
-      const radius = 5 + 22 * Math.sqrt(r.ticket / maxTicket);
-      const color = r.lines > 1 ? "#C00000" : "#E67E22";
-      add(L.circle(dLL, {
-        radius: Math.max(12000, radius * 1400),
-        color,
-        fillColor: color,
-        fillOpacity: 0.22,
-        weight: 1,
-      }).bindPopup(`<b>${r.city}</b><br>票数: ${fmtNum(r.ticket)}<br>车次: ${r.freq}<br>线路数: ${r.lines}`));
-      add(L.circleMarker(dLL, {
-        radius: 4, color: "#333", fillColor: "#fff", fillOpacity: 1, weight: 1,
-      }));
-      if (document.getElementById("map-show-spoke").checked) {
-        add(L.polyline([originLL, dLL], { color: "#FF8F00", weight: 1.4, opacity: 0.35 }));
-      }
-      const dist = useCustom ? 0 : (mileageByDest[r.dest_id] || 0);
-      spokeMilesDriven += dist * r.freq;
-    });
-
-    const lh = linehaul.find(l => l.hub_id === selectedHub.id);
-    const atlanta = [33.7490, -84.3880];
     if (document.getElementById("map-show-linehaul").checked) {
-      add(L.polyline([atlanta, originLL], { color: "#1565C0", weight: 4, opacity: 0.65, dashArray: "8 8" })
-        .bindPopup(`<b>干线</b><br>Atlanta → ${origin.city}<br>车次: ${freqNow.linehaul_freq}<br>线路数: ${freqNow.linehaul_lines}`));
-      add(L.circleMarker(atlanta, { radius: 7, color: "#1565C0", fillColor: "#1565C0", fillOpacity: .85 }).bindPopup("<b>Atlanta, GA</b><br>代表跨州转运中心"));
+      const atlanta = { city: "Atlanta", lat: 33.7490, lng: -84.3880 };
+      add(L.polyline([latlng(atlanta), originLL], { color: "#1565C0", weight: 4, opacity: .55, dashArray: "8 8" }).bindPopup(`<b>干线</b><br>Atlanta → ${origin.city}<br>${freqNow.linehaul_freq}班 / ${freqNow.linehaul_lines}条线`));
+      add(L.circleMarker(latlng(atlanta), { radius: 7, color: "#1565C0", fillColor: "#1565C0", fillOpacity: .85 }).bindPopup("<b>Atlanta, GA</b><br>代表跨州转运中心"));
+      let cur = origin;
+      plan.orderedWps.forEach(wp => {
+        add(L.polyline([latlng(cur), latlng(wp)], { color: "#7E57C2", weight: 4, opacity: .75 }).bindPopup(`<b>途径运输</b><br>${cur.city} → ${wp.city}`));
+        cur = wp;
+      });
     }
+
+    plan.groups.forEach((g, gi) => {
+      g.rows.forEach(r => {
+        const dLL = latlng(r);
+        const radius = Math.max(10000, (5 + 22 * Math.sqrt(r.ticket / maxTicket)) * 1300);
+        const hot = r.lines > 1 ? "#C00000" : "#E67E22";
+        add(L.circle(dLL, { radius, color: hot, fillColor: hot, fillOpacity: .22, weight: 1 }).bindPopup(`<b>${r.city}</b><br>票数: ${fmtNum(r.ticket)}<br>车次: ${r.freq}<br>归属: ${g.name}`));
+        add(L.circleMarker(dLL, { radius: 4, color: "#333", fillColor: "#fff", fillOpacity: 1, weight: 1 }));
+        if (document.getElementById("map-show-spoke").checked) {
+          add(L.polyline([latlng(g), dLL], { color: gi === 0 ? "#FF8F00" : "#2E7D32", weight: 1.5, opacity: .38 }));
+        }
+      });
+    });
 
     const selectedRank = rankNow.find(r => r.hub_id === selectedHub.id);
+    const savedMiles = plan.directMiles - plan.planMiles;
+    const savedCost = plan.directCost - plan.planCost;
     document.getElementById("map-stats").innerHTML = `
-      <div class="map-stat"><span>当前出发点</span><b>${origin.city}</b></div>
-      <div class="map-stat"><span>可视化目的地</span><b>${plottedDests} / ${freqNow.rows.length}</b></div>
+      <div class="map-stat"><span>出发点</span><b>${origin.city}</b></div>
+      <div class="map-stat"><span>途径点</span><b>${waypoints.length} 个</b></div>
       <div class="map-stat"><span>总票数</span><b>${fmtNum(freqNow.total_ticket)}</b></div>
       <div class="map-stat"><span>干线车次/线路</span><b>${freqNow.linehaul_freq}班 / ${freqNow.linehaul_lines}条</b></div>
-      <div class="map-stat"><span>支线行驶英里</span><b>${useCustom ? "预览模式" : fmtNum(spokeMilesDriven) + " mi"}</b></div>
-      <div class="map-stat"><span>排名参考</span><b>${selectedRank ? "#" + selectedRank.rank + " · " + selectedRank.score.toFixed(3) : "自定义点"}</b></div>`;
+      <div class="map-stat"><span>直送支线里程</span><b>${fmtNum(plan.directMiles)} mi</b></div>
+      <div class="map-stat"><span>优化方案里程</span><b>${fmtNum(plan.planMiles)} mi</b></div>
+      <div class="map-stat"><span>预计节省</span><b>${savedMiles >= 0 ? fmtNum(savedMiles) + " mi / " + fmtCur(savedCost) : "增加 " + fmtNum(Math.abs(savedMiles)) + " mi"}</b></div>
+      <div class="map-stat"><span>排名参考</span><b>${selectedRank && !useCustom ? "#" + selectedRank.rank + " · " + selectedRank.score.toFixed(3) : "自选方案"}</b></div>`;
 
-    const bounds = layers.flatMap(layer => {
-      if (layer.getLatLng) return [layer.getLatLng()];
-      if (layer.getBounds) return [layer.getBounds()];
-      return [];
-    });
-    if (bounds.length) {
-      try {
-        const group = L.featureGroup(layers);
-        map.fitBounds(group.getBounds().pad(0.12));
-      } catch (_) {}
-    }
+    const rowsHtml = plan.groups.map((g, i) => `<tr>
+      <td class="left">${i === 0 ? "出发点直配" : "途径点 " + i}</td><td class="left">${g.name}</td>
+      <td>${g.rows.length}</td><td>${fmtNum(g.tickets)}</td><td>${g.trucks}</td><td>${linesNeeded(g.trucks)}</td>
+      <td>${fmtNum(g.localMiles)} mi</td><td>${fmtCur(g.localMiles * spokeRate)}</td>
+      <td class="left">${g.rows.slice(0, 8).map(r => r.city).join(", ")}${g.rows.length > 8 ? "..." : ""}</td>
+    </tr>`).join("");
+    const trunkHtml = plan.trunkSegments.length ? plan.trunkSegments.map(s => `<tr><td class="left">途径运输</td><td class="left">${s.from} → ${s.to}</td><td>-</td><td>-</td><td>${s.trucks}</td><td>${linesNeeded(s.trucks)}</td><td>${fmtNum(s.miles * Math.max(1, s.trucks))} mi</td><td>${fmtCur(s.cost)}</td><td class="left">先把后续目的地货量送到途径点，再做局部派送</td></tr>`).join("") : "";
+    document.getElementById("route-plan-table").innerHTML = `<table><thead><tr><th class="left">类型</th><th class="left">节点/线路</th><th>目的地数</th><th>票数</th><th>车次</th><th>线路数</th><th>估算里程</th><th>估算成本</th><th class="left">覆盖城市</th></tr></thead><tbody>${trunkHtml}${rowsHtml}<tr><td class="left"><b>合计</b></td><td></td><td>${plan.destRows.length}</td><td>${fmtNum(freqNow.total_ticket)}</td><td></td><td></td><td><b>${fmtNum(plan.planMiles)} mi</b></td><td><b>${fmtCur(plan.planCost)}</b></td><td class="left">对比直送：${savedMiles >= 0 ? "节省" : "增加"} ${fmtNum(Math.abs(savedMiles))} mi / ${fmtCur(Math.abs(savedCost))}</td></tr></tbody></table>`;
+
+    try { map.fitBounds(L.featureGroup(layers).getBounds().pad(0.12)); } catch (_) {}
   }
 
-  document.getElementById("map-refresh").addEventListener("click", () => renderMap(false));
-  ["map-hub", "map-period", "map-show-spoke", "map-show-linehaul"].forEach(id => {
-    document.getElementById(id).addEventListener("change", () => renderMap(false));
-  });
-  await renderMap(false);
+  renderPointBoxes();
+  document.getElementById("map-refresh").addEventListener("click", renderMap);
+  document.getElementById("map-clear-points").addEventListener("click", () => { customOrigin = null; waypoints = []; renderPointBoxes(); renderMap(); });
+  ["map-hub", "map-period", "map-show-spoke", "map-show-linehaul"].forEach(id => document.getElementById(id).addEventListener("change", renderMap));
+  await renderMap();
 };
 
 // ================================================================
