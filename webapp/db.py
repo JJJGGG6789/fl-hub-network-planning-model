@@ -14,10 +14,10 @@ DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hub_model.db
 #   Jacksonville: 仓租约$4.5-8.5/sqft基础+$1.5-3 NNN，中位约$0.65/sqft/月；人工缺乏城市级样本，按全州及周边城市推算 ~$17.5/hr
 # 员工人数、仓库面积仍为运营假设占位值，需业务方结合实际编制确定；仓租/人工来源见 00_说明ReadMe / 系统设置页。
 HUBS = [
-    ("Miami", "Miami-Dade", 60000, 1.20, 25, 18.50, 40),
-    ("Orlando", "Orange", 55000, 0.75, 22, 19.00, 40),
-    ("Tampa", "Hillsborough", 55000, 0.75, 22, 18.50, 40),
-    ("Jacksonville", "Duval", 50000, 0.65, 20, 17.50, 40),
+    ("Miami", "Miami-Dade", 60000, 1.20, 25, 18.50, 40, 25.7617, -80.1918),
+    ("Orlando", "Orange", 55000, 0.75, 22, 19.00, 40, 28.5383, -81.3792),
+    ("Tampa", "Hillsborough", 55000, 0.75, 22, 18.50, 40, 27.9506, -82.4572),
+    ("Jacksonville", "Duval", 50000, 0.65, 20, 17.50, 40, 30.3322, -81.6557),
 ]
 
 DESTS = [
@@ -41,6 +41,34 @@ MILES = {
 LINEHAUL_MILES = {"Miami": 660, "Orlando": 440, "Tampa": 465, "Jacksonville": 345}
 
 BASE_WEEKLY = [900, 650, 500, 350, 250, 400, 300, 850, 500, 350, 300, 800, 350, 300, 300, 250, 250, 750, 300, 250, 200, 300, 100, 120]
+
+CITY_COORDS = {
+    "Miami": (25.7617, -80.1918),
+    "Fort Lauderdale": (26.1224, -80.1373),
+    "West Palm Beach": (26.7153, -80.0534),
+    "Boca Raton": (26.3683, -80.1289),
+    "Naples": (26.1420, -81.7948),
+    "Fort Myers": (26.6406, -81.8723),
+    "Sarasota": (27.3364, -82.5307),
+    "Tampa": (27.9506, -82.4572),
+    "St. Petersburg": (27.7676, -82.6403),
+    "Clearwater": (27.9659, -82.8001),
+    "Lakeland": (28.0395, -81.9498),
+    "Orlando": (28.5383, -81.3792),
+    "Kissimmee": (28.2919, -81.4076),
+    "Daytona Beach": (29.2108, -81.0228),
+    "Melbourne": (28.0836, -80.6081),
+    "Ocala": (29.1872, -82.1401),
+    "Gainesville": (29.6516, -82.3248),
+    "Jacksonville": (30.3322, -81.6557),
+    "Tallahassee": (30.4383, -84.2807),
+    "Pensacola": (30.4213, -87.2169),
+    "Panama City": (30.1588, -85.6602),
+    "Port St. Lucie": (27.2730, -80.3582),
+    "Key West": (24.5551, -81.7800),
+    "Sebring": (27.4956, -81.4409),
+    "Atlanta": (33.7490, -84.3880),
+}
 
 WEEKS_PER_HORIZON = 12  # W1-W12
 WEEKS_PER_SETTLEMENT_MONTH = 4  # "月" = 4周（结算月，非日历月），月度数据始终由周度数据加总得出，不再单独预测
@@ -80,12 +108,16 @@ def init_db(reset=False):
             rent_per_sqft REAL,
             headcount REAL,
             hourly_wage REAL,
-            weekly_hours REAL
+            weekly_hours REAL,
+            lat REAL,
+            lng REAL
         );
         CREATE TABLE IF NOT EXISTS destinations (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             city TEXT UNIQUE NOT NULL,
-            county TEXT
+            county TEXT,
+            lat REAL,
+            lng REAL
         );
         CREATE TABLE IF NOT EXISTS mileage (
             hub_id INTEGER NOT NULL,
@@ -123,6 +155,20 @@ def init_db(reset=False):
     )
     conn.commit()
 
+    def ensure_column(table, column, coltype):
+        cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {coltype}")
+
+    ensure_column("hubs", "lat", "REAL")
+    ensure_column("hubs", "lng", "REAL")
+    ensure_column("destinations", "lat", "REAL")
+    ensure_column("destinations", "lng", "REAL")
+    for city, (lat, lng) in CITY_COORDS.items():
+        conn.execute("UPDATE hubs SET lat=COALESCE(lat, ?), lng=COALESCE(lng, ?) WHERE city=?", (lat, lng, city))
+        conn.execute("UPDATE destinations SET lat=COALESCE(lat, ?), lng=COALESCE(lng, ?) WHERE city=?", (lat, lng, city))
+    conn.commit()
+
     if fresh:
         # delete children before parents to satisfy FK constraints
         cur.execute("DELETE FROM mileage"); cur.execute("DELETE FROM linehaul")
@@ -131,16 +177,17 @@ def init_db(reset=False):
         cur.execute("DELETE FROM params")
 
         hub_ids = {}
-        for city, county, sqft, rent, hc, wage, hrs in HUBS:
+        for city, county, sqft, rent, hc, wage, hrs, lat, lng in HUBS:
             cur.execute(
-                "INSERT INTO hubs(city,county,warehouse_sqft,rent_per_sqft,headcount,hourly_wage,weekly_hours) VALUES (?,?,?,?,?,?,?)",
-                (city, county, sqft, rent, hc, wage, hrs),
+                "INSERT INTO hubs(city,county,warehouse_sqft,rent_per_sqft,headcount,hourly_wage,weekly_hours,lat,lng) VALUES (?,?,?,?,?,?,?,?,?)",
+                (city, county, sqft, rent, hc, wage, hrs, lat, lng),
             )
             hub_ids[city] = cur.lastrowid
 
         dest_ids = {}
         for i, (city, county) in enumerate(DESTS):
-            cur.execute("INSERT INTO destinations(city,county) VALUES (?,?)", (city, county))
+            lat, lng = CITY_COORDS.get(city, (None, None))
+            cur.execute("INSERT INTO destinations(city,county,lat,lng) VALUES (?,?,?,?)", (city, county, lat, lng))
             dest_ids[city] = cur.lastrowid
 
         for hub_city, miles_list in MILES.items():

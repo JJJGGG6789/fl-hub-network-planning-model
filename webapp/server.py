@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from db import get_conn, init_db, DB_PATH
+from db import get_conn, init_db, DB_PATH, CITY_COORDS
 import calc
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -164,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/hubs/(\d+)$", path)
             if m:
                 hid = int(m.group(1))
-                fields = ["county", "warehouse_sqft", "rent_per_sqft", "headcount", "hourly_wage", "weekly_hours"]
+                fields = ["county", "warehouse_sqft", "rent_per_sqft", "headcount", "hourly_wage", "weekly_hours", "lat", "lng"]
                 sets, vals = [], []
                 for f in fields:
                     if f in body:
@@ -236,7 +236,7 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 did = int(m.group(1))
                 sets, vals = [], []
-                for f in ["city", "county"]:
+                for f in ["city", "county", "lat", "lng"]:
                     if f in body:
                         sets.append(f"{f}=?"); vals.append(body[f])
                 if sets:
@@ -256,9 +256,10 @@ class Handler(BaseHTTPRequestHandler):
                 city = (body.get("city") or "").strip()
                 if not city:
                     return self._send_json({"error": "city is required"}, 400)
+                lat, lng = CITY_COORDS.get(city, (None, None))
                 cur = conn.execute(
                     "INSERT INTO hubs(city,county,warehouse_sqft,rent_per_sqft,headcount,hourly_wage,weekly_hours) "
-                    "VALUES (?,?,?,?,?,?,?)",
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
                     (
                         city,
                         body.get("county", ""),
@@ -267,6 +268,8 @@ class Handler(BaseHTTPRequestHandler):
                         body.get("headcount", 20),
                         body.get("hourly_wage", 18.0),
                         body.get("weekly_hours", 40),
+                        body.get("lat", lat),
+                        body.get("lng", lng),
                     ),
                 )
                 hid = cur.lastrowid
@@ -284,8 +287,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": True, "id": hid})
 
             if path == "/api/destinations":
-                cur = conn.execute("INSERT INTO destinations(city,county) VALUES (?,?)",
-                                    (body.get("city", ""), body.get("county", "")))
+                city = body.get("city", "")
+                lat, lng = CITY_COORDS.get(city, (None, None))
+                cur = conn.execute("INSERT INTO destinations(city,county,lat,lng) VALUES (?,?,?,?)",
+                                    (city, body.get("county", ""), body.get("lat", lat), body.get("lng", lng)))
                 did = cur.lastrowid
                 for hub in calc._hubs(conn):
                     conn.execute("INSERT INTO mileage(hub_id,dest_id,miles) VALUES (?,?,?)",

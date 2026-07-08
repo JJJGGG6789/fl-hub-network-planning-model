@@ -24,7 +24,7 @@ const del = (path) => api(path, { method: "DELETE" });
 function el(html) { const d = document.createElement("div"); d.innerHTML = html.trim(); return d.firstElementChild; }
 
 // ---------------- navigation ----------------
-const PAGES = ["dashboard", "data", "volume", "costparams", "ranking", "routes", "reports", "settings"];
+const PAGES = ["dashboard", "data", "volume", "costparams", "ranking", "routes", "map", "reports", "settings"];
 const RENDERERS = {};
 let charts = {};
 function destroyChart(key) { if (charts[key]) { charts[key].destroy(); delete charts[key]; } }
@@ -87,6 +87,8 @@ RENDERERS.data = async function () {
       <div class="toolbar">
         <input type="text" id="new-hub-city" placeholder="Hub城市名称">
         <input type="text" id="new-hub-county" placeholder="County">
+        <input type="number" id="new-hub-lat" placeholder="Lat" step="0.0001" style="width:90px;">
+        <input type="number" id="new-hub-lng" placeholder="Lng" step="0.0001" style="width:90px;">
         <input type="number" id="new-hub-linehaul" placeholder="干线里程" value="400" style="width:95px;">
         <input type="number" id="new-hub-mileage" placeholder="默认支线里程" value="100" style="width:115px;">
         <button class="btn" id="add-hub-btn">+ 新增候选Hub</button>
@@ -97,6 +99,8 @@ RENDERERS.data = async function () {
       <div class="toolbar">
         <input type="text" id="new-dest-city" placeholder="城市名称">
         <input type="text" id="new-dest-county" placeholder="County">
+        <input type="number" id="new-dest-lat" placeholder="Lat" step="0.0001" style="width:90px;">
+        <input type="number" id="new-dest-lng" placeholder="Lng" step="0.0001" style="width:90px;">
         <button class="btn" id="add-dest-btn">+ 新增目的地</button>
       </div>
       <div id="dest-table"></div>
@@ -106,10 +110,12 @@ RENDERERS.data = async function () {
   const [hubs, dests, mileage] = await Promise.all([get("/api/hubs"), get("/api/destinations"), get("/api/mileage")]);
 
   // Hub table
-  const hubHead = `<tr><th class="left">城市</th><th>County</th><th>仓库面积(sqft)</th><th>仓租($/sqft/月)</th><th>员工人数</th><th>时薪($)</th><th>周工时</th><th>操作</th></tr>`;
+  const hubHead = `<tr><th class="left">城市</th><th>County</th><th>Lat</th><th>Lng</th><th>仓库面积(sqft)</th><th>仓租($/sqft/月)</th><th>员工人数</th><th>时薪($)</th><th>周工时</th><th>操作</th></tr>`;
   const hubRows = hubs.map(h => `<tr data-id="${h.id}">
     <td class="left">${h.city}</td>
     <td><input class="f-county" value="${h.county||''}"></td>
+    <td><input class="f-lat" type="number" step="0.0001" value="${h.lat ?? ''}"></td>
+    <td><input class="f-lng" type="number" step="0.0001" value="${h.lng ?? ''}"></td>
     <td><input class="f-sqft" type="number" value="${h.warehouse_sqft}"></td>
     <td><input class="f-rent" type="number" step="0.01" value="${h.rent_per_sqft}"></td>
     <td><input class="f-hc" type="number" value="${h.headcount}"></td>
@@ -121,12 +127,16 @@ RENDERERS.data = async function () {
   document.getElementById("add-hub-btn").addEventListener("click", async () => {
     const city = document.getElementById("new-hub-city").value.trim();
     const county = document.getElementById("new-hub-county").value.trim();
+    const lat = parseFloat(document.getElementById("new-hub-lat").value);
+    const lng = parseFloat(document.getElementById("new-hub-lng").value);
     const linehaulMiles = parseFloat(document.getElementById("new-hub-linehaul").value) || 400;
     const defaultMileage = parseFloat(document.getElementById("new-hub-mileage").value) || 100;
     if (!city) return toast("请输入Hub城市名称");
     await post("/api/hubs", {
       city,
       county,
+      lat: Number.isFinite(lat) ? lat : null,
+      lng: Number.isFinite(lng) ? lng : null,
       linehaul_miles: linehaulMiles,
       miles: defaultMileage,
       warehouse_sqft: 50000,
@@ -142,6 +152,8 @@ RENDERERS.data = async function () {
     const tr = e.target.closest("tr"); const id = tr.dataset.id;
     await put(`/api/hubs/${id}`, {
       county: tr.querySelector(".f-county").value,
+      lat: parseFloat(tr.querySelector(".f-lat").value),
+      lng: parseFloat(tr.querySelector(".f-lng").value),
       warehouse_sqft: parseFloat(tr.querySelector(".f-sqft").value),
       rent_per_sqft: parseFloat(tr.querySelector(".f-rent").value),
       headcount: parseFloat(tr.querySelector(".f-hc").value),
@@ -161,10 +173,23 @@ RENDERERS.data = async function () {
 
   // Destinations table
   const destRows = dests.map(d => `<tr data-id="${d.id}">
-    <td class="left">${d.city}</td><td>${d.county||''}</td>
+    <td class="left">${d.city}</td>
+    <td><input class="d-county" value="${d.county||''}"></td>
+    <td><input class="d-lat" type="number" step="0.0001" value="${d.lat ?? ''}"></td>
+    <td><input class="d-lng" type="number" step="0.0001" value="${d.lng ?? ''}"></td>
+    <td><button class="btn secondary save-dest">保存</button></td>
     <td><button class="btn danger del-dest">删除</button></td>
   </tr>`).join("");
-  document.getElementById("dest-table").innerHTML = `<table><thead><tr><th class="left">城市</th><th>County</th><th></th></tr></thead><tbody>${destRows}</tbody></table>`;
+  document.getElementById("dest-table").innerHTML = `<table><thead><tr><th class="left">城市</th><th>County</th><th>Lat</th><th>Lng</th><th>保存</th><th>删除</th></tr></thead><tbody>${destRows}</tbody></table>`;
+  document.querySelectorAll(".save-dest").forEach(btn => btn.addEventListener("click", async (e) => {
+    const tr = e.target.closest("tr");
+    await put(`/api/destinations/${tr.dataset.id}`, {
+      county: tr.querySelector(".d-county").value,
+      lat: parseFloat(tr.querySelector(".d-lat").value),
+      lng: parseFloat(tr.querySelector(".d-lng").value),
+    });
+    toast("目的地坐标已保存");
+  }));
   document.querySelectorAll(".del-dest").forEach(btn => btn.addEventListener("click", async (e) => {
     const tr = e.target.closest("tr");
     if (!confirm("确认删除该目的地？将同时删除其里程与货量数据。")) return;
@@ -174,8 +199,10 @@ RENDERERS.data = async function () {
   document.getElementById("add-dest-btn").addEventListener("click", async () => {
     const city = document.getElementById("new-dest-city").value.trim();
     const county = document.getElementById("new-dest-county").value.trim();
+    const lat = parseFloat(document.getElementById("new-dest-lat").value);
+    const lng = parseFloat(document.getElementById("new-dest-lng").value);
     if (!city) return toast("请输入城市名称");
-    await post("/api/destinations", { city, county, miles: 100, base_ticket: 100, growth_rate: 0.01 });
+    await post("/api/destinations", { city, county, lat: Number.isFinite(lat) ? lat : null, lng: Number.isFinite(lng) ? lng : null, miles: 100, base_ticket: 100, growth_rate: 0.01 });
     toast("已新增 " + city); RENDERERS.data();
   });
 
@@ -500,7 +527,196 @@ function downloadCsv(csvContent, filename) {
 }
 
 // ================================================================
-// 7. Reports
+// 7. Route heat map
+// ================================================================
+RENDERERS.map = async function () {
+  const root = document.getElementById("page-map");
+  root.innerHTML = `<h1 class="page-title">路线热力图</h1><p class="page-sub">地图可视化：Hub出发点 · 目的地热力 · 干线/支线运输连线 · 点击地图可临时选择新出发点</p>
+    <div class="toolbar">
+      <label>候选Hub：</label><select id="map-hub"></select>
+      <label>时间维度：</label><select id="map-period"><option value="weekly">周</option><option value="monthly" selected>月</option></select>
+      <label>期数：</label><input type="number" id="map-idx" value="1" min="1" style="width:70px;">
+      <label><input type="checkbox" id="map-show-spoke" checked> 支线</label>
+      <label><input type="checkbox" id="map-show-linehaul" checked> 干线</label>
+      <button class="btn" id="map-refresh">刷新地图</button>
+    </div>
+    <div class="map-layout">
+      <div id="network-map"></div>
+      <div class="map-side">
+        <h2>网络分析</h2>
+        <div id="map-stats"><p class="muted">加载中...</p></div>
+        <div class="map-legend">
+          <span><i class="legend-dot" style="background:#1F4E78"></i>Hub</span>
+          <span><i class="legend-dot" style="background:#FF8F00"></i>支线</span>
+          <span><i class="legend-dot" style="background:#1565C0"></i>干线</span>
+          <span><i class="legend-dot" style="background:#C00000"></i>货量热力</span>
+        </div>
+        <h3>地图选点</h3>
+        <p class="muted">点击地图任意位置，可临时预览从该点出发到所有目的地的支线网络。要纳入正式Hub排名，点击保存为候选Hub。</p>
+        <div id="custom-origin-box"><p class="muted">尚未选择地图点</p></div>
+      </div>
+    </div>`;
+
+  if (typeof L === "undefined") {
+    document.getElementById("network-map").innerHTML = `<div style="padding:24px;color:#C00000;">地图组件 Leaflet 未加载。请确认浏览器可访问 CDN，或后续改为本地离线地图包。</div>`;
+    return;
+  }
+
+  const [hubs, dests, mileage, linehaul, freq] = await Promise.all([
+    get("/api/hubs"),
+    get("/api/destinations"),
+    get("/api/mileage"),
+    get("/api/linehaul"),
+    get("/api/frequency?period=monthly&idx=1"),
+  ]);
+  const hubSel = document.getElementById("map-hub");
+  hubSel.innerHTML = hubs.map(h => `<option value="${h.id}">${h.city}</option>`).join("");
+  let customOrigin = null;
+  let map = null;
+  let layers = [];
+
+  function latlng(o) {
+    const lat = Number(o.lat), lng = Number(o.lng);
+    return Number.isFinite(lat) && Number.isFinite(lng) ? [lat, lng] : null;
+  }
+
+  function clearLayers() {
+    layers.forEach(layer => layer.remove());
+    layers = [];
+  }
+
+  function add(layer) {
+    layer.addTo(map);
+    layers.push(layer);
+    return layer;
+  }
+
+  async function renderMap(useCustom = false) {
+    const period = document.getElementById("map-period").value;
+    const idx = document.getElementById("map-idx").value || 1;
+    const [freqNow, rankNow] = await Promise.all([
+      get(`/api/frequency?period=${period}&idx=${idx}`),
+      get(`/api/ranking?period=${period}&idx=${idx}`),
+    ]);
+    const selectedHub = hubs.find(h => h.id === parseInt(hubSel.value)) || hubs[0];
+    const origin = useCustom && customOrigin
+      ? { id: "custom", city: "地图选点", lat: customOrigin.lat, lng: customOrigin.lng }
+      : selectedHub;
+    const originLL = latlng(origin);
+    if (!originLL) {
+      document.getElementById("map-stats").innerHTML = `<p class="note">当前出发点缺少经纬度，请在数据管理中补充 lat/lng，或直接点击地图选点。</p>`;
+      return;
+    }
+
+    if (!map) {
+      map = L.map("network-map", { preferCanvas: true }).setView([28.2, -82.0], 6);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 12,
+        attribution: "&copy; OpenStreetMap contributors",
+      }).addTo(map);
+      map.on("click", (e) => {
+        customOrigin = { lat: e.latlng.lat, lng: e.latlng.lng };
+        document.getElementById("custom-origin-box").innerHTML = `<div class="map-stat"><span>经纬度</span><b>${customOrigin.lat.toFixed(4)}, ${customOrigin.lng.toFixed(4)}</b></div>
+          <button class="btn secondary" id="preview-custom-origin">预览从此点出发</button>
+          <button class="btn" id="save-custom-hub">保存为候选Hub</button>`;
+        document.getElementById("preview-custom-origin").addEventListener("click", () => renderMap(true));
+        document.getElementById("save-custom-hub").addEventListener("click", async () => {
+          const city = prompt("请输入该出发点的Hub名称：", `Map Hub ${customOrigin.lat.toFixed(2)},${customOrigin.lng.toFixed(2)}`);
+          if (!city) return;
+          await post("/api/hubs", { city, county: "", lat: customOrigin.lat, lng: customOrigin.lng, linehaul_miles: 400, miles: 100 });
+          toast("已保存为候选Hub：" + city);
+          RENDERERS.map();
+        });
+      });
+    }
+    setTimeout(() => map.invalidateSize(), 50);
+    clearLayers();
+
+    const destById = {};
+    dests.forEach(d => { destById[d.id] = d; });
+    const freqById = {};
+    freqNow.rows.forEach(r => { freqById[r.dest_id] = r; });
+    const mileageByDest = {};
+    mileage.filter(m => m.hub_id === selectedHub.id).forEach(m => { mileageByDest[m.dest_id] = m.miles; });
+    const maxTicket = Math.max(1, ...freqNow.rows.map(r => r.ticket));
+
+    add(L.circleMarker(originLL, {
+      radius: 9, color: "#1F4E78", fillColor: "#1F4E78", fillOpacity: 0.95, weight: 2,
+    }).bindPopup(`<b>${origin.city}</b><br>出发Hub`));
+
+    hubs.forEach((h, i) => {
+      const ll = latlng(h);
+      if (!ll || h.id === selectedHub.id) return;
+      add(L.circleMarker(ll, {
+        radius: 6, color: "#5B8DEF", fillColor: hubColor(h.city, i), fillOpacity: 0.65, weight: 1,
+      }).bindPopup(`<b>${h.city}</b><br>候选Hub`));
+    });
+
+    let spokeMilesDriven = 0;
+    let plottedDests = 0;
+    freqNow.rows.forEach(r => {
+      const d = destById[r.dest_id];
+      const dLL = d && latlng(d);
+      if (!dLL) return;
+      plottedDests += 1;
+      const radius = 5 + 22 * Math.sqrt(r.ticket / maxTicket);
+      const color = r.lines > 1 ? "#C00000" : "#E67E22";
+      add(L.circle(dLL, {
+        radius: Math.max(12000, radius * 1400),
+        color,
+        fillColor: color,
+        fillOpacity: 0.22,
+        weight: 1,
+      }).bindPopup(`<b>${r.city}</b><br>票数: ${fmtNum(r.ticket)}<br>车次: ${r.freq}<br>线路数: ${r.lines}`));
+      add(L.circleMarker(dLL, {
+        radius: 4, color: "#333", fillColor: "#fff", fillOpacity: 1, weight: 1,
+      }));
+      if (document.getElementById("map-show-spoke").checked) {
+        add(L.polyline([originLL, dLL], { color: "#FF8F00", weight: 1.4, opacity: 0.35 }));
+      }
+      const dist = useCustom ? 0 : (mileageByDest[r.dest_id] || 0);
+      spokeMilesDriven += dist * r.freq;
+    });
+
+    const lh = linehaul.find(l => l.hub_id === selectedHub.id);
+    const atlanta = [33.7490, -84.3880];
+    if (document.getElementById("map-show-linehaul").checked) {
+      add(L.polyline([atlanta, originLL], { color: "#1565C0", weight: 4, opacity: 0.65, dashArray: "8 8" })
+        .bindPopup(`<b>干线</b><br>Atlanta → ${origin.city}<br>车次: ${freqNow.linehaul_freq}<br>线路数: ${freqNow.linehaul_lines}`));
+      add(L.circleMarker(atlanta, { radius: 7, color: "#1565C0", fillColor: "#1565C0", fillOpacity: .85 }).bindPopup("<b>Atlanta, GA</b><br>代表跨州转运中心"));
+    }
+
+    const selectedRank = rankNow.find(r => r.hub_id === selectedHub.id);
+    document.getElementById("map-stats").innerHTML = `
+      <div class="map-stat"><span>当前出发点</span><b>${origin.city}</b></div>
+      <div class="map-stat"><span>可视化目的地</span><b>${plottedDests} / ${freqNow.rows.length}</b></div>
+      <div class="map-stat"><span>总票数</span><b>${fmtNum(freqNow.total_ticket)}</b></div>
+      <div class="map-stat"><span>干线车次/线路</span><b>${freqNow.linehaul_freq}班 / ${freqNow.linehaul_lines}条</b></div>
+      <div class="map-stat"><span>支线行驶英里</span><b>${useCustom ? "预览模式" : fmtNum(spokeMilesDriven) + " mi"}</b></div>
+      <div class="map-stat"><span>排名参考</span><b>${selectedRank ? "#" + selectedRank.rank + " · " + selectedRank.score.toFixed(3) : "自定义点"}</b></div>`;
+
+    const bounds = layers.flatMap(layer => {
+      if (layer.getLatLng) return [layer.getLatLng()];
+      if (layer.getBounds) return [layer.getBounds()];
+      return [];
+    });
+    if (bounds.length) {
+      try {
+        const group = L.featureGroup(layers);
+        map.fitBounds(group.getBounds().pad(0.12));
+      } catch (_) {}
+    }
+  }
+
+  document.getElementById("map-refresh").addEventListener("click", () => renderMap(false));
+  ["map-hub", "map-period", "map-show-spoke", "map-show-linehaul"].forEach(id => {
+    document.getElementById(id).addEventListener("change", () => renderMap(false));
+  });
+  await renderMap(false);
+};
+
+// ================================================================
+// 8. Reports
 // ================================================================
 RENDERERS.reports = async function () {
   const root = document.getElementById("page-reports");

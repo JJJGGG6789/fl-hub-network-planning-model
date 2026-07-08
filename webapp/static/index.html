@@ -3,8 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <title>Florida Hub Network Planning System</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="style.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 </head>
 <body>
 <div id="app">
@@ -19,8 +21,9 @@
       <div class="tab" data-page="costparams">4. 成本参数设置</div>
       <div class="tab" data-page="ranking">5. Hub对比分析</div>
       <div class="tab" data-page="routes">6. 路线规划</div>
-      <div class="tab" data-page="reports">7. 报表中心</div>
-      <div class="tab" data-page="settings">8. 系统设置</div>
+      <div class="tab" data-page="map">7. 路线热力图</div>
+      <div class="tab" data-page="reports">8. 报表中心</div>
+      <div class="tab" data-page="settings">9. 系统设置</div>
     </nav>
   </div>
   <div id="main">
@@ -30,6 +33,7 @@
     <section id="page-costparams" class="page"></section>
     <section id="page-ranking" class="page"></section>
     <section id="page-routes" class="page"></section>
+    <section id="page-map" class="page"></section>
     <section id="page-reports" class="page"></section>
     <section id="page-settings" class="page"></section>
   </div>
