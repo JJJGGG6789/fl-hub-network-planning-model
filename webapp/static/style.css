@@ -94,6 +94,32 @@ canvas { max-width: 100%; }
 .map-stat b { color: var(--navy); }
 .map-legend { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; font-size:12px; color:#555; }
 .legend-dot { width:11px; height:11px; border-radius:999px; display:inline-block; margin-right:4px; vertical-align:-1px; }
+.map-addressbar { background:#fff; border:1px solid var(--border); border-radius:8px; padding:10px 12px; }
+.map-address-input { width: min(360px, 100%); text-align:left; }
+.zip-label {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: #D9480F;
+  font-weight: 700;
+  font-size: 11px;
+  text-shadow: 0 1px 2px #fff, 0 -1px 2px #fff;
+  pointer-events: none;
+}
+.zone-marker-wrap { background: transparent; border: 0; }
+.zone-marker {
+  width: 30px;
+  height: 30px;
+  border: 3px solid;
+  border-radius: 999px;
+  background: rgba(255,255,255,.88);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 15px;
+  box-shadow: 0 2px 5px rgba(0,0,0,.24);
+}
 @media (max-width: 1120px) { .map-layout { grid-template-columns: 1fr; } #network-map { height: 520px; min-width: 0; } }
 #toast {
   position: fixed; bottom: 24px; right: 24px; background: var(--navy); color:#fff;

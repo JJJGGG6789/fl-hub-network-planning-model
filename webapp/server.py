@@ -11,7 +11,7 @@ import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from db import get_conn, init_db, DB_PATH, CITY_COORDS
@@ -184,6 +184,51 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if path == "/api/geocode":
+                query = (qs.get("q") or "").strip()
+                if not query:
+                    return self._send_json({"error": "address query is required"}, 400)
+                params = {
+                    "address": query,
+                    "benchmark": "Public_AR_Current",
+                    "format": "json",
+                }
+                url = "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?" + urlencode(params)
+                with urlopen(url, timeout=20) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                matches = data.get("result", {}).get("addressMatches", [])
+                if matches:
+                    match = matches[0]
+                    coords = match.get("coordinates", {})
+                    return self._send_json({
+                        "ok": True,
+                        "source": "census",
+                        "query": query,
+                        "address": match.get("matchedAddress") or query,
+                        "lat": coords.get("y"),
+                        "lng": coords.get("x"),
+                        "tigerLine": match.get("tigerLine", {}),
+                    })
+                nominatim_url = "https://nominatim.openstreetmap.org/search?" + urlencode({
+                    "format": "json",
+                    "limit": "1",
+                    "countrycodes": "us",
+                    "q": query,
+                })
+                req = Request(nominatim_url, headers={"User-Agent": "FL-Hub-Network-Planning/1.0"})
+                with urlopen(req, timeout=20) as resp:
+                    places = json.loads(resp.read().decode("utf-8"))
+                if not places:
+                    return self._send_json({"error": "未找到该地址，请输入更完整的美国地址"}, 404)
+                place = places[0]
+                return self._send_json({
+                    "ok": True,
+                    "source": "nominatim",
+                    "query": query,
+                    "address": place.get("display_name") or query,
+                    "lat": float(place.get("lat")),
+                    "lng": float(place.get("lon")),
+                })
             return self._send_json({"error": "unknown endpoint", "path": path}, 404)
         finally:
             conn.close()
@@ -288,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "city is required"}, 400)
                 lat, lng = CITY_COORDS.get(city, (None, None))
                 cur = conn.execute(
-                    "INSERT INTO hubs(city,county,warehouse_sqft,rent_per_sqft,headcount,hourly_wage,weekly_hours) "
+                    "INSERT INTO hubs(city,county,warehouse_sqft,rent_per_sqft,headcount,hourly_wage,weekly_hours,lat,lng) "
                     "VALUES (?,?,?,?,?,?,?,?,?)",
                     (
                         city,
