@@ -540,6 +540,8 @@ RENDERERS.map = async function () {
       <select id="map-click-mode"><option value="origin">设置出发点</option><option value="waypoint">添加途径点</option></select>
       <label><input type="checkbox" id="map-show-spoke" checked> 显示派送线</label>
       <label><input type="checkbox" id="map-show-linehaul" checked> 显示干线/途径线</label>
+      <label><input type="checkbox" id="map-show-zcta" checked> ZIP块区</label>
+      <button class="btn secondary" id="map-load-zcta">加载当前视野ZIP</button>
       <button class="btn" id="map-refresh">生成方案</button>
       <button class="btn secondary" id="map-clear-points">清空自选点</button>
     </div>
@@ -554,9 +556,10 @@ RENDERERS.map = async function () {
           <span><i class="legend-dot" style="background:#FF8F00"></i>派送线</span>
           <span><i class="legend-dot" style="background:#1565C0"></i>干线/途径线</span>
           <span><i class="legend-dot" style="background:#C00000"></i>货量热力</span>
+          <span><i class="legend-dot" style="background:#8ECAE6"></i>ZIP/ZCTA块区</span>
         </div>
         <h3>自选出发点/途径点</h3>
-        <p class="muted">选择点击模式后在地图上点选。途径点代表可中转/分拨的城市节点；系统会把目的地分配给最近节点，并计算方案。</p>
+        <p class="muted">选择点击模式后，可点击地图任意位置，或点击ZIP块区。途径点代表可中转/分拨的城市节点；系统会把目的地分配给最近节点，并计算方案。</p>
         <div id="custom-origin-box"><p class="muted">出发点：当前候选Hub</p></div>
         <div id="waypoint-box"><p class="muted">途径点：暂无</p></div>
       </div>
@@ -582,6 +585,10 @@ RENDERERS.map = async function () {
   let waypoints = [];
   let map = null;
   let layers = [];
+  let zctaLayer = null;
+  let zctaPoints = [];
+  let zctaStatus = "尚未加载ZIP块区";
+  const zctaService = "/api/zcta";
 
   function latlng(o) {
     const lat = Number(o.lat), lng = Number(o.lng);
@@ -597,6 +604,30 @@ RENDERERS.map = async function () {
   }
   function clearLayers() { layers.forEach(layer => layer.remove()); layers = []; }
   function add(layer) { layer.addTo(map); layers.push(layer); return layer; }
+  function nearestZctaPoint(latlng) {
+    if (!zctaPoints.length) return null;
+    const clicked = { lat: latlng.lat, lng: latlng.lng };
+    let best = null, bestDist = Infinity;
+    zctaPoints.forEach(z => {
+      const d = haversineMiles(clicked, z);
+      if (d < bestDist) { best = z; bestDist = d; }
+    });
+    return best && bestDist <= 80 ? best : null;
+  }
+
+  function applySelectedPoint(point, labelPrefix = "地图点") {
+    const mode = document.getElementById("map-click-mode").value;
+    if (mode === "origin") {
+      customOrigin = { city: labelPrefix === "ZIP" ? `ZIP ${point.zip}` : "自选出发点", lat: point.lat, lng: point.lng, zip: point.zip || "" };
+      toast(`已设置出发点：${customOrigin.city}`);
+    } else {
+      const wp = { key: "wp" + Date.now(), city: labelPrefix === "ZIP" ? `ZIP ${point.zip}` : "途径点" + (waypoints.length + 1), lat: point.lat, lng: point.lng, zip: point.zip || "", type: "waypoint" };
+      waypoints.push(wp);
+      toast(`已添加途径点：${wp.city}`);
+    }
+    renderPointBoxes();
+    renderMap();
+  }
   function linesNeeded(freq) { return Math.ceil((freq || 0) / maxTrips); }
 
   function orderWaypoints(origin, points) {
@@ -622,7 +653,7 @@ RENDERERS.map = async function () {
     mileage.filter(m => m.hub_id === selectedHub.id).forEach(m => { mileageByDest[m.dest_id] = m.miles; });
     const destRows = freqNow.rows.map(r => ({ ...r, ...(destById[r.dest_id] || {}) })).filter(r => latlng(r));
     const orderedWps = orderWaypoints(origin, waypoints);
-    const stops = [{ key: "origin", name: origin.city, lat: origin.lat, lng: origin.lng, type: "origin" }, ...orderedWps];
+    const stops = [{ key: "origin", name: origin.city, lat: origin.lat, lng: origin.lng, type: "origin" }, ...orderedWps.map(wp => ({ ...wp, name: wp.city }))];
 
     const directMiles = destRows.reduce((sum, r) => {
       const dist = (!useCustom && mileageByDest[r.dest_id]) ? mileageByDest[r.dest_id] : haversineMiles(origin, r);
@@ -663,13 +694,70 @@ RENDERERS.map = async function () {
     return { destRows, orderedWps, groups, trunkSegments, directMiles, planMiles, directCost, planCost, transferMiles, localMiles };
   }
 
+  async function loadZctaLayer() {
+    if (!map) return;
+    let b = map.getBounds();
+    let west = b.getWest(), south = b.getSouth(), east = b.getEast(), north = b.getNorth();
+    let scopeNote = "当前视野";
+    if ((east - west) > 10 || (north - south) > 8) {
+      const selectedHub = hubs.find(h => h.id === parseInt(hubSel.value)) || hubs[0];
+      const center = customOrigin || selectedHub;
+      west = Number(center.lng) - 1.5; east = Number(center.lng) + 1.5;
+      south = Number(center.lat) - 1.1; north = Number(center.lat) + 1.1;
+      scopeNote = `${center.city}周边`;
+    }
+    const params = new URLSearchParams({
+      bbox: `${west},${south},${east},${north}`,
+      limit: "300",
+    });
+    zctaStatus = `正在加载${scopeNote}ZIP块区...`;
+    renderPointBoxes();
+    try {
+      const res = await fetch(`${zctaService}?${params.toString()}`);
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const geo = await res.json();
+      if (zctaLayer) zctaLayer.remove();
+      zctaPoints = (geo.features || []).map(f => {
+        const p = f.properties || {};
+        const lat = parseFloat(p.INTPTLAT), lng = parseFloat(p.INTPTLON);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+        return { lat, lng, zip: p.ZCTA5 || p.GEOID || "ZIP" };
+      }).filter(Boolean);
+      zctaLayer = L.geoJSON(geo, {
+        style: f => {
+          const pop = Number(f.properties?.POP100 || 0);
+          const fillOpacity = Math.min(0.34, 0.08 + Math.sqrt(pop) / 900);
+          return { color: "#247BA0", weight: 1, opacity: 0.65, fillColor: "#8ECAE6", fillOpacity };
+        },
+        onEachFeature: (feature, layer) => {
+          const p = feature.properties || {};
+          const zip = p.ZCTA5 || p.GEOID || "ZIP";
+          const lat = parseFloat(p.INTPTLAT), lng = parseFloat(p.INTPTLON);
+          layer.bindPopup(`<b>ZIP/ZCTA ${zip}</b><br>人口: ${fmtNum(p.POP100 || 0)}<br>点击该块区可作为出发点/途径点`);
+          layer.on("click", (e) => {
+            L.DomEvent.stopPropagation(e);
+            const center = Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : { lat: e.latlng.lat, lng: e.latlng.lng };
+            applySelectedPoint({ ...center, zip }, "ZIP");
+          });
+        }
+      }).addTo(map);
+      zctaStatus = `已加载 ${geo.features?.length || 0} 个ZIP/ZCTA块区（${scopeNote}，如需更多请移动/放大后重载）`;
+      try { if (zctaLayer && zctaLayer.getBounds().isValid()) map.fitBounds(zctaLayer.getBounds().pad(0.08)); } catch (_) {}
+      renderPointBoxes();
+    } catch (e) {
+      zctaStatus = "ZIP块区加载失败：" + e.message;
+      toast(zctaStatus);
+      renderPointBoxes();
+    }
+  }
+
   function renderPointBoxes() {
     document.getElementById("custom-origin-box").innerHTML = customOrigin
       ? `<div class="map-stat"><span>出发点</span><b>${customOrigin.city}</b></div><div class="map-stat"><span>经纬度</span><b>${customOrigin.lat.toFixed(4)}, ${customOrigin.lng.toFixed(4)}</b></div><p class="muted">已启用自选出发点；点击"清空自选点"可恢复候选Hub。</p>`
       : `<p class="muted">出发点：当前候选Hub。切换为"设置出发点"后点击地图即可替换。</p>`;
-    document.getElementById("waypoint-box").innerHTML = waypoints.length
+    document.getElementById("waypoint-box").innerHTML = (waypoints.length
       ? waypoints.map((p, i) => `<div class="map-stat"><span>途径点 ${i+1}</span><b>${p.city}<br>${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}</b></div>`).join("")
-      : `<p class="muted">途径点：暂无</p>`;
+      : `<p class="muted">途径点：暂无</p>`) + `<div class="map-stat"><span>ZIP块区</span><b>${zctaStatus}</b></div>`;
   }
 
   async function renderMap() {
@@ -691,21 +779,15 @@ RENDERERS.map = async function () {
       map = L.map("network-map", { preferCanvas: true }).setView([28.2, -82.0], 6);
       L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 12, attribution: "&copy; OpenStreetMap contributors" }).addTo(map);
       map.on("click", (e) => {
-        const mode = document.getElementById("map-click-mode").value;
-        if (mode === "origin") {
-          customOrigin = { city: "自选出发点", lat: e.latlng.lat, lng: e.latlng.lng };
-          toast(`已设置出发点：${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)}`);
-        } else {
-          const wp = { key: "wp" + Date.now(), city: "途径点" + (waypoints.length + 1), lat: e.latlng.lat, lng: e.latlng.lng, type: "waypoint" };
-          waypoints.push(wp);
-          toast(`已添加${wp.city}`);
-        }
-        renderPointBoxes();
-        renderMap();
+        const snapped = document.getElementById("map-show-zcta")?.checked ? nearestZctaPoint(e.latlng) : null;
+        if (snapped) applySelectedPoint(snapped, "ZIP");
+        else applySelectedPoint({ lat: e.latlng.lat, lng: e.latlng.lng }, "地图点");
       });
     }
     setTimeout(() => map.invalidateSize(), 50);
     clearLayers();
+    if (zctaLayer && !document.getElementById("map-show-zcta").checked) zctaLayer.remove();
+    if (zctaLayer && document.getElementById("map-show-zcta").checked) zctaLayer.addTo(map);
 
     const plan = buildPlan(origin, freqNow, selectedHub, useCustom);
     const maxTicket = Math.max(1, ...freqNow.rows.map(r => r.ticket));
@@ -770,8 +852,9 @@ RENDERERS.map = async function () {
 
   renderPointBoxes();
   document.getElementById("map-refresh").addEventListener("click", renderMap);
+  document.getElementById("map-load-zcta").addEventListener("click", loadZctaLayer);
   document.getElementById("map-clear-points").addEventListener("click", () => { customOrigin = null; waypoints = []; renderPointBoxes(); renderMap(); });
-  ["map-hub", "map-period", "map-show-spoke", "map-show-linehaul"].forEach(id => document.getElementById(id).addEventListener("change", renderMap));
+  ["map-hub", "map-period", "map-show-spoke", "map-show-linehaul", "map-show-zcta"].forEach(id => document.getElementById(id).addEventListener("change", renderMap));
   await renderMap();
 };
 

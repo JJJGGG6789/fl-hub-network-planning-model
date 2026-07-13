@@ -10,7 +10,8 @@ import os
 import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, urlencode
+from urllib.request import urlopen
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from db import get_conn, init_db, DB_PATH, CITY_COORDS
@@ -156,6 +157,33 @@ class Handler(BaseHTTPRequestHandler):
                 scenario = qs.get("scenario", "mid")
                 mode = qs.get("mode", "score")
                 return self._send_json(calc.ranking(conn, period, idx, scenario, mode))
+            if path == "/api/zcta":
+                bbox = qs.get("bbox", "")
+                if not re.match(r"^-?\d+(\.\d+)?,-?\d+(\.\d+)?,-?\d+(\.\d+)?,-?\d+(\.\d+)?$", bbox):
+                    return self._send_json({"error": "bbox required as west,south,east,north"}, 400)
+                params = {
+                    "f": "geojson",
+                    "where": "1=1",
+                    "outFields": "ZCTA5,GEOID,POP100,INTPTLAT,INTPTLON",
+                    "returnGeometry": "true",
+                    "geometry": bbox,
+                    "geometryType": "esriGeometryEnvelope",
+                    "inSR": "4326",
+                    "outSR": "4326",
+                    "spatialRel": "esriSpatialRelIntersects",
+                    "resultRecordCount": qs.get("limit", "1200"),
+                }
+                url = "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/PUMA_TAD_TAZ_UGA_ZCTA/MapServer/1/query?" + urlencode(params)
+                with urlopen(url, timeout=30) as resp:
+                    body = resp.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/geo+json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store, max-age=0")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             return self._send_json({"error": "unknown endpoint", "path": path}, 404)
         finally:
             conn.close()
