@@ -2,13 +2,6 @@ services:
   - type: web
     name: fl-hub-network-planning
     runtime: python
-    plan: starter
+    plan: free
     buildCommand: ""
     startCommand: "python3 webapp/server.py"
-    envVars:
-      - key: FL_HUB_DB_PATH
-        value: /var/data/hub_model.db
-    disk:
-      name: fl-hub-data
-      mountPath: /var/data
-      sizeGB: 1
