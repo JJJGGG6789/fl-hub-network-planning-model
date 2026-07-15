@@ -418,7 +418,7 @@ def main():
     if not os.path.exists(DB_PATH):
         init_db(reset=True)
         print("Database initialized with placeholder seed data ->", DB_PATH)
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("PORT", "8000"))
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     print(f"Florida Hub Network Planning System running at http://localhost:{port}")
     try:

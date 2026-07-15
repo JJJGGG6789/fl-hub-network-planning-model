@@ -2,10 +2,11 @@
 """SQLite schema + seed data for the FL Hub Network Planning system.
 Pure Python standard library (sqlite3) - no external dependencies.
 """
-import sqlite3
 import os
+import sqlite3
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hub_model.db")
+DEFAULT_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hub_model.db")
+DB_PATH = os.environ.get("FL_HUB_DB_PATH", DEFAULT_DB_PATH)
 
 # rent_per_sqft ($/sqft/月) 和 hourly_wage ($/hr) 已替换为市场调研估算值（2025-2026年数据，非合同报价）：
 #   Miami:  仓租年化约$14.5-17.3/sqft NNN（Doral/Airport West等主流物流区间）-> 月$1.20；人工 Indeed地区均值 ~$18.6/hr
@@ -88,6 +89,9 @@ PARAMS = [
 
 
 def get_conn():
+    db_dir = os.path.dirname(os.path.abspath(DB_PATH))
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
